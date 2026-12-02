@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS budget_intermediary (
     period TEXT,
     case_id TEXT UNIQUE REFERENCES budget_case(id)
 );
+CREATE TABLE IF NOT EXISTS budget_receipt_fingerprint (
+    fingerprint TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES budget_case(id)
+);
 CREATE TABLE IF NOT EXISTS budget_claim_source (
     source_ref TEXT PRIMARY KEY,
     case_id TEXT NOT NULL REFERENCES budget_case(id)
@@ -195,7 +199,9 @@ class SqliteBudgetStore:
             date.fromisoformat(period) if period is not None else None,
         )
 
-    def record_claim(self, case: BudgetCase, *, route_id: str | None = None) -> BudgetCase:
+    def record_claim(
+        self, case: BudgetCase, *, route_id: str | None = None, fingerprint: str | None = None
+    ) -> BudgetCase:
         evidence = case.evidence
         source = case.payment.decision.source_ref
         with self._connection(write=True) as connection:
@@ -211,6 +217,13 @@ class SqliteBudgetStore:
                 "SELECT id FROM budget_case WHERE recipient_ref = ? AND transaction_ref = ?",
                 (evidence.recipient_ref, evidence.transaction_ref),
             ).fetchone()
+            byte_match = connection.execute(
+                "SELECT case_id FROM budget_receipt_fingerprint WHERE fingerprint = ?",
+                (fingerprint,),
+            ).fetchone()
+            if matched is not None and byte_match is not None and matched[0] != byte_match[0]:
+                raise ValueError("receipt identifiers point to different payments")
+            matched = matched or byte_match
             if matched is not None:
                 existing = self._read(connection, str(matched[0]))
                 decision = case.payment.decision
@@ -253,6 +266,11 @@ class SqliteBudgetStore:
             connection.execute(
                 "INSERT INTO budget_claim_source VALUES (?, ?)", (source, case.payment.id)
             )
+            if fingerprint is not None:
+                connection.execute(
+                    "INSERT OR IGNORE INTO budget_receipt_fingerprint VALUES (?, ?)",
+                    (fingerprint, case.payment.id),
+                )
             return case
 
     @staticmethod

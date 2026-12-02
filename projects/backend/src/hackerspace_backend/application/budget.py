@@ -90,7 +90,9 @@ class BudgetRepository(Protocol):
 
     def get_intermediary(self, transfer_id: str) -> IntermediaryTransfer: ...
 
-    def record_claim(self, case: BudgetCase, *, route_id: str | None = None) -> BudgetCase: ...
+    def record_claim(
+        self, case: BudgetCase, *, route_id: str | None = None, fingerprint: str | None = None
+    ) -> BudgetCase: ...
 
     def record_refund(self, refund: Refund) -> Refund: ...
 
@@ -172,7 +174,12 @@ class Budget:
         )
 
     def record_assertion(
-        self, turn: BudgetTurn, evidence: ReceiptEvidence, *, route_id: str | None = None
+        self,
+        turn: BudgetTurn,
+        evidence: ReceiptEvidence,
+        *,
+        route_id: str | None = None,
+        fingerprint: str | None = None,
     ) -> BudgetCase:
         if not evidence.recipient_ref:
             raise RecipientUnknown("identify the receipt destination")
@@ -195,7 +202,7 @@ class Budget:
                 )
             )
         return self._repository.record_claim(
-            BudgetCase(payment, turn.actor_id, evidence), route_id=route_id
+            BudgetCase(payment, turn.actor_id, evidence), route_id=route_id, fingerprint=fingerprint
         )
 
     def record_known_receipt(self, turn: BudgetTurn, evidence: ReceiptEvidence) -> BudgetCase:

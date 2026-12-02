@@ -476,3 +476,18 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual("Flood cleanup", row.comment)
         self.assertEqual({(month, Purpose.DONATION): 8_000}, report.period_totals())
         self.assertEqual(8_000, report.net_cash_movement)
+
+    def test_identical_attachment_without_bank_reference_reuses_payment(self) -> None:
+        evidence = ReceiptEvidence(25_000, self.payment_date, "space-recipient")
+        first = self.budget.record_assertion(
+            BudgetTurn(1, "pdf-first", True), evidence, fingerprint="same-bytes"
+        )
+        second = self.budget.record_assertion(
+            BudgetTurn(1, "pdf-again", True), evidence, fingerprint="same-bytes"
+        )
+        distinct = self.budget.record_assertion(
+            BudgetTurn(1, "pdf-other", True), evidence, fingerprint="different-bytes"
+        )
+        self.assertEqual(first.payment.id, second.payment.id)
+        self.assertNotEqual(first.payment.id, distinct.payment.id)
+        self.assertEqual(2, len(SqliteBudgetStore(self.path).snapshot()))

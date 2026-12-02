@@ -234,10 +234,12 @@ class BudgetBridge:
         budget: Budget,
         turn: BudgetTurn,
         attachment: dict[str, Json] | None = None,
+        attachment_fingerprint: str | None = None,
     ) -> None:
         self._budget = budget
         self._turn = turn
         self._attachment = attachment
+        self._attachment_fingerprint = attachment_fingerprint
         self._refund_id: str | None = None
 
     @property
@@ -269,6 +271,7 @@ class BudgetBridge:
                         self._turn,
                         _receipt_evidence(data, self._attachment, "paid_on"),
                         route_id=_text(data, "route_id"),
+                        fingerprint=self._attachment_fingerprint,
                     )
                     self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "record_intermediary_transfer":

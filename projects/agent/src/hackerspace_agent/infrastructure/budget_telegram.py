@@ -1,4 +1,5 @@
 import logging
+from hashlib import sha256
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -116,9 +117,9 @@ class TelegramBudget:
             resident = False
 
         try:
-            receipt = await self._extract(message, bot)
+            receipt, fingerprint = await self._extract(message, bot)
         except TelegramError:
-            receipt = {"status": "unavailable"}
+            receipt, fingerprint = {"status": "unavailable"}, None
         bridge = BudgetBridge(
             self._budget,
             BudgetTurn(
@@ -129,6 +130,7 @@ class TelegramBudget:
                 message.date.astimezone(ZoneInfo("Asia/Almaty")).date(),
             ),
             attachment=receipt,
+            attachment_fingerprint=fingerprint,
         )
         result = await self._loop.run(
             Request(message.text or message.caption or "", receipt), bridge
@@ -174,7 +176,9 @@ class TelegramBudget:
             source, _reference(card.chat_id, card.message_id), payment_id
         )
 
-    async def _extract(self, message: Message, bot: Bot) -> dict[str, Json] | None:
+    async def _extract(
+        self, message: Message, bot: Bot
+    ) -> tuple[dict[str, Json] | None, str | None]:
         if message.photo:
             file_id, media_type = message.photo[-1].file_id, "image/jpeg"
         elif message.document and message.document.mime_type in {
@@ -187,12 +191,12 @@ class TelegramBudget:
             media_type = message.document.mime_type
             assert media_type is not None
         elif message.document:
-            return {"status": "unsupported_attachment"}
+            return {"status": "unsupported_attachment"}, None
         else:
-            return None
+            return None, None
         attachment = await bot.get_file(file_id)
         content = await attachment.download_as_bytearray()
-        return await self._receipts.extract(bytes(content), media_type)
+        return await self._receipts.extract(bytes(content), media_type), sha256(content).hexdigest()
 
     async def deliver_notifications(self, bot: Bot) -> None:
         for notification in self._store.notifications(pending_only=True):
