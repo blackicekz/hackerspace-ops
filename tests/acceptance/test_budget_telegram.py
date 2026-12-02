@@ -233,3 +233,76 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 ],
             )
             self.assertEqual((), store.notifications())
+
+    async def test_attached_receipt_marked_not_received_preserves_evidence(self) -> None:
+        class SyntheticPdfReader:
+            async def extract(self, content: bytes, media_type: str) -> dict[str, Json]:
+                if content != b"%PDF-synthetic" or media_type != "application/pdf":
+                    raise AssertionError("Telegram attachment did not reach the reader")
+                return {
+                    "amount": "40000",
+                    "date": "2026-12-02",
+                    "currency": "KZT",
+                    "recipient": "space",
+                    "transaction_ref": "synthetic-pdf-ref",
+                }
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            roles = BudgetRoles(202, 203, 204)
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            bot.get_file.return_value.download_as_bytearray.return_value = bytearray(
+                b"%PDF-synthetic"
+            )
+            bot.send_message.return_value.chat_id = roles.accountant_id
+            bot.send_message.return_value.message_id = 301
+
+            def runtime(*actions: Call | Reply) -> TelegramBudget:
+                store = SqliteBudgetStore(path)
+                return TelegramBudget(
+                    Budget(store, TestIds(), store, roles, frozenset({"space"})),
+                    store,
+                    BudgetLoop(ScriptedModel(*actions), BUDGET_TOOLS),
+                    SyntheticPdfReader(),
+                    -100123,
+                    roles.accountant_id,
+                )
+
+            resident = runtime(
+                Call("record_claim", {}, "claim"),
+                Reply("Квитанция принята. Ожидаем подтверждения."),
+            )
+            await resident.accept_notice(private_update(1, "/budget_accept"))
+            update = private_update(2, "")
+            update.message.document = MagicMock()
+
+            update.message.document.mime_type = "application/pdf"
+            update.message.document.file_id = "synthetic-telegram-file"
+            await resident.handle(update, bot)
+
+            store = SqliteBudgetStore(path)
+            (before,) = store.snapshot()
+            self.assertEqual(40_000, before.payment.plan_amount)
+            self.assertEqual(0, before.payment.cash_amount)
+            self.assertEqual("synthetic-pdf-ref", before.evidence.transaction_ref)
+            bot.get_file.assert_awaited_once_with("synthetic-telegram-file")
+
+            accountant = runtime(
+                Call("mark_not_received", {}, "reject"),
+                Reply("Платёж отмечен как не полученный."),
+            )
+            await accountant.accept_notice(private_update(3, "/budget_accept", actor=202))
+            await accountant.handle(
+                private_update(4, "Оплату не получил", actor=202, reply_to=301), bot
+            )
+            (after,) = SqliteBudgetStore(path).snapshot()
+            self.assertEqual(before.evidence, after.evidence)
+            self.assertEqual(
+                ("claimed", "not_received"),
+                tuple(decision.status for decision in after.payment.decisions),
+            )
+            self.assertEqual(0, after.payment.plan_amount)
+            self.assertEqual(0, after.payment.cash_amount)
+            self.assertEqual((), after.payment.factual_lines)
+            self.assertEqual((), store.notifications())

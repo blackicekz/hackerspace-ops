@@ -107,3 +107,16 @@ same versioned fixture and checks both the first clarification and the final
 financial state. That evaluation still needs a configured model and API key.
 The Sheets synchronization currently has offline request and retry tests. A
 dedicated external test tab has yet to be verified.
+
+| First-queue scenario | Current verification |
+|---|---|
+| B01 | API acceptance tests cover accountant entry and confirmation of an existing claim. |
+| B02 | The backend supports multiple periods. A dedicated three-month dialogue replay is still open. |
+| B03 | API and Telegram replay cover donation in a mixed payment. A named guest donation dialogue is still open. |
+| B04 | API tests cover receipt identity and same-amount distinct transfers. Forwarding without a bank reference still needs an operator decision. |
+| B05 | API and SQLite test covers actual payout, repeated allocation and the cumulative limit. |
+| B12 | Deterministic Telegram replay covers the initial question, split and confirmation. Live model evaluation is still open. |
+| B13 | API test covers actual contributions by month. Live question phrasing is still open. |
+| B14 | API tests cover mismatched and unreadable destination. |
+| B15–B16 | SQLite tests cover intermediary receipts, third-party attribution and resubmission. The live dialogues are still open. |
+| B17 | Telegram replay downloads a synthetic PDF, claims the receipt and records the accountant's nonreceipt decision. It checks evidence retention and zero contribution to plan, cash and factual rows. |
