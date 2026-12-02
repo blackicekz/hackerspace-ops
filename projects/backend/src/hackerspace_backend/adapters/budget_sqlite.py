@@ -9,6 +9,7 @@ from hackerspace_backend.application.budget import (
     AdminNotification,
     BudgetCase,
     InabilityReason,
+    IntermediaryTransfer,
     ReceiptEvidence,
 )
 from hackerspace_backend.domain.budget_payment import (
@@ -34,7 +35,18 @@ CREATE TABLE IF NOT EXISTS budget_case (
     paid_on TEXT NOT NULL,
     recipient_ref TEXT,
     transaction_ref TEXT,
+    payer_label TEXT,
     UNIQUE (recipient_ref, transaction_ref)
+);
+CREATE TABLE IF NOT EXISTS budget_intermediary (
+    id TEXT PRIMARY KEY,
+    source_ref TEXT NOT NULL UNIQUE,
+    resident_id INTEGER NOT NULL,
+    intermediary_id INTEGER NOT NULL,
+    asset TEXT NOT NULL,
+    reported_amount TEXT NOT NULL,
+    period TEXT,
+    case_id TEXT UNIQUE REFERENCES budget_case(id)
 );
 CREATE TABLE IF NOT EXISTS budget_claim_source (
     source_ref TEXT PRIMARY KEY,
@@ -113,6 +125,9 @@ class SqliteBudgetStore:
         with self._connection() as connection:
             connection.executescript(_SCHEMA)
         with self._connection(write=True) as connection:
+            case_columns = connection.execute("PRAGMA table_info(budget_case)")
+            if all(column[1] != "payer_label" for column in case_columns):
+                connection.execute("ALTER TABLE budget_case ADD COLUMN payer_label TEXT")
             columns = connection.execute("PRAGMA table_info(budget_allocation)")
             if all(column[1] != "comment" for column in columns):
                 connection.execute(
@@ -130,7 +145,53 @@ class SqliteBudgetStore:
         finally:
             connection.close()
 
-    def record_claim(self, case: BudgetCase) -> BudgetCase:
+    def record_intermediary(self, transfer: IntermediaryTransfer) -> IntermediaryTransfer:
+        with self._connection(write=True) as connection:
+            connection.execute(
+                "INSERT INTO budget_intermediary VALUES (?, ?, ?, ?, ?, ?, ?, NULL) "
+                "ON CONFLICT (source_ref) DO NOTHING",
+                (
+                    transfer.id,
+                    transfer.source_ref,
+                    transfer.resident_id,
+                    transfer.intermediary_id,
+                    transfer.asset,
+                    transfer.reported_amount,
+                    transfer.period.isoformat() if transfer.period else None,
+                ),
+            )
+            row = connection.execute(
+                "SELECT id FROM budget_intermediary WHERE source_ref = ?", (transfer.source_ref,)
+            ).fetchone()
+            return self._read_intermediary(connection, str(row[0]))
+
+    def get_intermediary(self, transfer_id: str) -> IntermediaryTransfer:
+        with self._connection() as connection:
+            return self._read_intermediary(connection, transfer_id)
+
+    @staticmethod
+    def _read_intermediary(
+        connection: sqlite3.Connection, transfer_id: str
+    ) -> IntermediaryTransfer:
+        row = connection.execute(
+            "SELECT source_ref, resident_id, intermediary_id, asset, reported_amount, period "
+            "FROM budget_intermediary WHERE id = ?",
+            (transfer_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(transfer_id)
+        source_ref, resident, intermediary, asset, amount, period = row
+        return IntermediaryTransfer(
+            transfer_id,
+            source_ref,
+            resident,
+            intermediary,
+            asset,
+            amount,
+            date.fromisoformat(period) if period is not None else None,
+        )
+
+    def record_claim(self, case: BudgetCase, *, route_id: str | None = None) -> BudgetCase:
         evidence = case.evidence
         source = case.payment.decision.source_ref
         with self._connection(write=True) as connection:
@@ -138,7 +199,9 @@ class SqliteBudgetStore:
                 "SELECT case_id FROM budget_claim_source WHERE source_ref = ?", (source,)
             ).fetchone()
             if matched is not None:
-                return self._read(connection, str(matched[0]))
+                existing = self._read(connection, str(matched[0]))
+                self._check_route(connection, route_id, existing.payment.id)
+                return existing
 
             matched = connection.execute(
                 "SELECT id FROM budget_case WHERE recipient_ref = ? AND transaction_ref = ?",
@@ -146,12 +209,16 @@ class SqliteBudgetStore:
             ).fetchone()
             if matched is not None:
                 existing = self._read(connection, str(matched[0]))
-                if existing.evidence != evidence or existing.submitted_by != case.submitted_by:
+                if not self._same_receipt(existing.evidence, evidence) or (
+                    existing.submitted_by != case.submitted_by
+                    and not existing.credits(case.submitted_by)
+                ):
                     raise ValueError("existing transaction requires manual reconciliation")
                 case = existing
+                self._check_route(connection, route_id, case.payment.id)
             else:
                 connection.execute(
-                    "INSERT INTO budget_case VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO budget_case VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
                         case.payment.id,
                         case.submitted_by,
@@ -159,13 +226,42 @@ class SqliteBudgetStore:
                         evidence.paid_on.isoformat(),
                         evidence.recipient_ref,
                         evidence.transaction_ref,
+                        evidence.payer_label,
                     ),
                 )
                 self._write_payment(connection, case.payment)
+                if route_id is not None:
+                    linked = connection.execute(
+                        "UPDATE budget_intermediary SET case_id = ? "
+                        "WHERE id = ? AND case_id IS NULL",
+                        (case.payment.id, route_id),
+                    )
+                    if linked.rowcount != 1:
+                        raise ValueError("intermediary route already has a different space receipt")
             connection.execute(
                 "INSERT INTO budget_claim_source VALUES (?, ?)", (source, case.payment.id)
             )
             return case
+
+    @staticmethod
+    def _check_route(connection: sqlite3.Connection, route_id: str | None, payment_id: str) -> None:
+        if (
+            route_id is not None
+            and connection.execute(
+                "SELECT 1 FROM budget_intermediary WHERE id = ? AND case_id = ?",
+                (route_id, payment_id),
+            ).fetchone()
+            is None
+        ):
+            raise ValueError("existing receipt needs manual reconciliation with the route")
+
+    @staticmethod
+    def _same_receipt(original: ReceiptEvidence, repeated: ReceiptEvidence) -> bool:
+        return replace(original, payer_label=None) == replace(repeated, payer_label=None) and (
+            not original.payer_label
+            or not repeated.payer_label
+            or original.payer_label == repeated.payer_label
+        )
 
     def get(self, payment_id: str) -> BudgetCase:
         with self._connection() as connection:
@@ -445,13 +541,14 @@ class SqliteBudgetStore:
     @staticmethod
     def _read(connection: sqlite3.Connection, payment_id: str) -> BudgetCase:
         case = connection.execute(
-            "SELECT submitted_by, claimed_amount, paid_on, recipient_ref, transaction_ref "
+            "SELECT submitted_by, claimed_amount, paid_on, recipient_ref, "
+            "transaction_ref, payer_label "
             "FROM budget_case WHERE id = ?",
             (payment_id,),
         ).fetchone()
         if case is None:
             raise KeyError(payment_id)
-        submitted_by, amount, paid_on, recipient_ref, transaction_ref = case
+        submitted_by, amount, paid_on, recipient_ref, transaction_ref, payer_label = case
         decision_rows = connection.execute(
             "SELECT status, source_ref, actor_id, received_amount, received_on "
             "FROM budget_receipt_decision WHERE case_id = ? ORDER BY position",
@@ -493,7 +590,9 @@ class SqliteBudgetStore:
         return BudgetCase(
             payment,
             submitted_by,
-            ReceiptEvidence(amount, date.fromisoformat(paid_on), recipient_ref, transaction_ref),
+            ReceiptEvidence(
+                amount, date.fromisoformat(paid_on), recipient_ref, transaction_ref, payer_label
+            ),
         )
 
     @staticmethod

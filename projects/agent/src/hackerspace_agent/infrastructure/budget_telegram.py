@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import Budget, BudgetTurn
+from hackerspace_backend.domain.budget_payment import ReceiptStatus
 from telegram import Bot, Message, Update
 from telegram.error import TelegramError
 
@@ -152,6 +153,8 @@ class TelegramBudget:
         if self._store.has_accountant_card(source):
             return
         payment = self._store.get(payment_id).payment
+        if payment.decision.status is not ReceiptStatus.CLAIMED:
+            return
         lines = payment.candidate or payment.agreed
         summary = "\n".join(
             f"{'Взнос' if line.purpose == 'contribution' else 'Донат'}: {line.amount} ₸"

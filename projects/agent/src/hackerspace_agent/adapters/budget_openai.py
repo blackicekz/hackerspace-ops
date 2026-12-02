@@ -26,6 +26,8 @@ _INSTRUCTIONS = (
     "what the excess covers. If a prior month has no recorded contribution, ask which "
     "month the transfer is for. A missing record does not establish debt. "
     "An unconfirmed receipt is planned. Transfers to intermediaries are not receipts by the space. "
+    "For an intermediary transfer, give the resident the route reference to share. "
+    "Use that same reference only when the intermediary reports the actual space transfer. "
     "Record a refund only after the accountant reports that it was paid. "
     "Use only contribution positions and payment references from the backend or accountant. "
     "If a refund cannot be allocated yet, say the payout is recorded and ask what it reverses. "

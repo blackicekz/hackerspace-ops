@@ -46,8 +46,24 @@ BUDGET_TOOLS = (
         "record_claim",
         "Record the reported transfer. Use ISO date and the receipt's actual recipient reference.",
         _schema(
-            {"amount": _AMOUNT, "paid_on": _TEXT, "recipient": _TEXT, "transaction_ref": _TEXT},
+            {
+                "amount": _AMOUNT,
+                "paid_on": _TEXT,
+                "recipient": _TEXT,
+                "transaction_ref": _TEXT,
+                "payer_label": _TEXT,
+                "route_id": _TEXT,
+            },
             ["amount", "paid_on"],
+        ),
+    ),
+    Tool(
+        "record_intermediary_transfer",
+        "Record a transfer to an intermediary without creating a space receipt. "
+        "Ask for the intermediary ID, asset and amount when absent.",
+        _schema(
+            {"intermediary_id": _AMOUNT, "asset": _TEXT, "reported_amount": _TEXT, "period": _TEXT},
+            ["intermediary_id", "asset", "reported_amount"],
         ),
     ),
     Tool(
@@ -206,9 +222,24 @@ class BudgetBridge:
                             date.fromisoformat(_required_text(data, "paid_on")),
                             _text(data, "recipient"),
                             _text(data, "transaction_ref"),
+                            _text(data, "payer_label"),
                         ),
+                        route_id=_text(data, "route_id"),
                     )
                     self._turn = replace(self._turn, payment_id=case.payment.id)
+                case "record_intermediary_transfer":
+                    period = _text(data, "period")
+                    transfer = self._budget.record_intermediary(
+                        self._turn,
+                        intermediary_id=_integer(data, "intermediary_id", minimum=1),
+                        asset=_required_text(data, "asset"),
+                        reported_amount=_required_text(data, "reported_amount"),
+                        period=date.fromisoformat(period) if period else None,
+                    )
+                    return ToolResult(
+                        Outcome.OK,
+                        {"route_id": transfer.id, "status": "awaiting_space_transfer"},
+                    )
                 case "record_allocation":
                     case = self._budget.record_allocation(self._turn, _allocation(data))
                 case "confirm_receipt":

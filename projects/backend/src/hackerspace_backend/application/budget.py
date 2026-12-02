@@ -40,6 +40,7 @@ class ReceiptEvidence:
     paid_on: date
     recipient_ref: str | None
     transaction_ref: str | None = None
+    payer_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -48,13 +49,43 @@ class BudgetCase:
     submitted_by: int
     evidence: ReceiptEvidence
 
+    def credits(self, actor_id: int) -> bool:
+        lines = self.payment.agreed or self.payment.candidate
+        return any(
+            line.purpose is Purpose.CONTRIBUTION and line.resident_id == str(actor_id)
+            for line in lines
+        )
+
+
+@dataclass(frozen=True)
+class IntermediaryTransfer:
+    id: str
+    source_ref: str
+    resident_id: int
+    intermediary_id: int
+    asset: str
+    reported_amount: str
+    period: date | None
+
+    def __post_init__(self) -> None:
+        if self.resident_id == self.intermediary_id:
+            raise ValueError("identify a separate intermediary")
+        if not self.asset.strip() or not self.reported_amount.strip():
+            raise ValueError("specify the amount and asset sent to the intermediary")
+        if self.period is not None and self.period.day != 1:
+            raise ValueError("target period must be the first day of a month")
+
 
 class BudgetRepository(Protocol):
     def recent_claims(self) -> tuple[BudgetCase, ...]: ...
 
     def contribution_history(self, resident_id: str) -> dict[date, int]: ...
 
-    def record_claim(self, case: BudgetCase) -> BudgetCase: ...
+    def record_intermediary(self, transfer: IntermediaryTransfer) -> IntermediaryTransfer: ...
+
+    def get_intermediary(self, transfer_id: str) -> IntermediaryTransfer: ...
+
+    def record_claim(self, case: BudgetCase, *, route_id: str | None = None) -> BudgetCase: ...
 
     def record_refund(self, refund: Refund) -> Refund: ...
 
@@ -112,7 +143,32 @@ class Budget:
         if len(self._tariffs) != len(tariffs):
             raise ValueError("tariff IDs must be unique")
 
-    def record_assertion(self, turn: BudgetTurn, evidence: ReceiptEvidence) -> BudgetCase:
+    def record_intermediary(
+        self,
+        turn: BudgetTurn,
+        *,
+        intermediary_id: int,
+        asset: str,
+        reported_amount: str,
+        period: date | None,
+    ) -> IntermediaryTransfer:
+        if not turn.is_resident:
+            self._forbid(turn)
+        return self._repository.record_intermediary(
+            IntermediaryTransfer(
+                self._identifiers.new_id(),
+                turn.source_ref,
+                turn.actor_id,
+                intermediary_id,
+                asset,
+                reported_amount,
+                period,
+            )
+        )
+
+    def record_assertion(
+        self, turn: BudgetTurn, evidence: ReceiptEvidence, *, route_id: str | None = None
+    ) -> BudgetCase:
         if not evidence.recipient_ref:
             raise RecipientUnknown("identify the receipt destination")
         if evidence.recipient_ref not in self._recipient_refs:
@@ -122,7 +178,20 @@ class Budget:
             evidence.amount,
             (ReceiptDecision(ReceiptStatus.CLAIMED, turn.source_ref, turn.actor_id),),
         )
-        return self._repository.record_claim(BudgetCase(payment, turn.actor_id, evidence))
+        if route_id is not None:
+            route = self._repository.get_intermediary(route_id)
+            if turn.actor_id not in (route.intermediary_id, self._roles.accountant_id):
+                self._forbid(turn)
+            payment = payment.propose(
+                (
+                    AllocationLine(
+                        Purpose.CONTRIBUTION, evidence.amount, route.period, str(route.resident_id)
+                    ),
+                )
+            )
+        return self._repository.record_claim(
+            BudgetCase(payment, turn.actor_id, evidence), route_id=route_id
+        )
 
     def capabilities(self, turn: BudgetTurn) -> tuple[str, ...]:
         roles = (
@@ -158,7 +227,8 @@ class Budget:
 
     def read_case(self, turn: BudgetTurn) -> BudgetCase:
         case = self._repository.get(self._bound_id(turn))
-        self._check_case_access(turn, case)
+        if not case.credits(turn.actor_id):
+            self._check_case_access(turn, case)
         return case
 
     def record_allocation(
@@ -166,7 +236,8 @@ class Budget:
         turn: BudgetTurn,
         lines: tuple[AllocationLine, ...],
     ) -> BudgetCase:
-        self.read_case(turn)
+        case = self._repository.get(self._bound_id(turn))
+        self._check_case_access(turn, case)
         normalized = tuple(
             replace(line, resident_id=str(turn.actor_id))
             if turn.is_resident and line.purpose is Purpose.CONTRIBUTION and not line.resident_id

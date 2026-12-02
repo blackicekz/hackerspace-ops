@@ -276,3 +276,69 @@ class BudgetApiTest(unittest.TestCase):
                 resident, ReceiptEvidence(25_000, self.payment_date, "another-recipient")
             )
         self.assertEqual((), self.store.notifications())
+
+    def test_receipt_resent_by_credited_resident_preserves_original_payer(self) -> None:
+        evidence = ReceiptEvidence(
+            25_000, self.payment_date, "space-recipient", "bank-ref", "Original payer"
+        )
+        claimed = self.budget.record_assertion(BudgetTurn(1, "original", True), evidence)
+        case_id = claimed.payment.id
+        accountant = BudgetTurn(2, "confirm", payment_id=case_id)
+        allocation = (
+            AllocationLine(Purpose.CONTRIBUTION, 25_000, date(2026, 12, 1), resident_id="8"),
+        )
+        self.budget.record_allocation(accountant, allocation)
+        self.budget.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=25_000,
+            received_on=self.payment_date,
+        )
+        beneficiary = BudgetTurn(8, "forwarded", True, case_id)
+        repeated = self.budget.record_assertion(beneficiary, evidence)
+        self.assertEqual(case_id, repeated.payment.id)
+        self.assertEqual(1, repeated.submitted_by)
+        self.assertEqual("Original payer", repeated.evidence.payer_label)
+        self.assertEqual(allocation, self.budget.read_case(beneficiary).payment.factual_lines)
+        with self.assertRaises(PermissionError):
+            self.budget.record_allocation(beneficiary, allocation)
+        with self.assertRaises(ValueError):
+            self.budget.record_assertion(BudgetTurn(9, "unrelated", True), evidence)
+        self.assertEqual((repeated,), self.store.snapshot())
+
+    def test_intermediary_route_creates_only_the_space_receipt(self) -> None:
+        month = date(2026, 12, 1)
+        resident = BudgetTurn(1, "first-leg", True)
+        route = self.budget.record_intermediary(
+            resident, intermediary_id=8, asset="USDT", reported_amount="50", period=month
+        )
+        self.assertEqual((), self.store.snapshot())
+        self.assertEqual(route, SqliteBudgetStore(self.path).get_intermediary(route.id))
+
+        intermediary = BudgetTurn(8, "space-leg", True)
+        evidence = ReceiptEvidence(25_000, self.payment_date, "space-recipient", "actual-bank-id")
+        with self.assertRaises(PermissionError):
+            self.budget.record_assertion(resident, evidence, route_id=route.id)
+        claim = self.budget.record_assertion(intermediary, evidence, route_id=route.id)
+        self.assertEqual(0, claim.payment.cash_amount)
+        self.assertEqual("1", claim.payment.candidate[0].resident_id)
+        replay = self.budget.record_assertion(intermediary, evidence, route_id=route.id)
+        self.assertEqual(claim, replay)
+        with self.assertRaises(ValueError):
+            self.budget.record_assertion(
+                BudgetTurn(8, "different-leg", True),
+                ReceiptEvidence(25_000, self.payment_date, "space-recipient", "other-bank-id"),
+                route_id=route.id,
+            )
+
+        accountant = BudgetTurn(2, "confirmation", payment_id=claim.payment.id)
+        self.budget.record_allocation(accountant, claim.payment.candidate)
+        final = self.budget.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=25_000,
+            received_on=self.payment_date,
+        )
+        self.assertEqual((final,), self.store.snapshot())
+        self.assertEqual(25_000, final.payment.cash_amount)
+        self.assertEqual({month: 25_000}, self.budget.contribution_history(resident))
