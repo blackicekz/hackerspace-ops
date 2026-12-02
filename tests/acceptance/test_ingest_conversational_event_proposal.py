@@ -1,9 +1,9 @@
 import unittest
 from datetime import UTC, datetime
 
-from src.adapters.in_memory import InMemoryEventRepository
-from src.application import CreateEvent
-from src.application.conversational_event_proposal import (
+from hackerspace_backend.adapters.in_memory import InMemoryEventRepository
+from hackerspace_backend.application import CreateEvent
+from hackerspace_backend.application.conversational_event_proposal import (
     Ambiguous,
     AmbiguousProposal,
     ConversationalInput,

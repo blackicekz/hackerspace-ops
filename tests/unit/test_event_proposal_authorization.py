@@ -1,6 +1,6 @@
 import unittest
 
-from src.application.conversational_event_proposal import (
+from hackerspace_backend.application.conversational_event_proposal import (
     EventProposalAuthorization,
     ResidentIdentity,
 )

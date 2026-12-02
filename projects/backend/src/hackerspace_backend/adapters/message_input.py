@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Protocol
 
-from src.application import CreateEvent, CreateEventCommand
+from hackerspace_backend.application import CreateEvent, CreateEventCommand
 
 
 class AuthorizedEventInstruction(Protocol):

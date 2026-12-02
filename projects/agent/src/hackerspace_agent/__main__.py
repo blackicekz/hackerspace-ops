@@ -1,4 +1,4 @@
-from src.infrastructure.bootstrap import run
+from hackerspace_agent.infrastructure.bootstrap import run
 
 
 def main() -> None:
