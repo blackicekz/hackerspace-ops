@@ -142,3 +142,10 @@ historical and manual rows on separate tabs.
 If the original card is unavailable, the accountant can use `/budget_case` to
 list recent claims, send `/budget_case PAYMENT_ID`, and reply to the resulting
 card with the decision.
+
+For automatic sync, run one exporter per projection tab and add
+`--watch 30 --access-token-file /run/secrets/sheets-access-token`. The token
+file should be refreshed by the credential process. The exporter polls the
+same SQLite database, retries failed writes, and records successful snapshots
+in SQLite. Restarting the exporter resumes from that checkpoint. Run without
+`--watch` to explicitly republish the current snapshot.

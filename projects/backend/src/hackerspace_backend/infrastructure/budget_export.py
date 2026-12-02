@@ -1,12 +1,51 @@
 import argparse
+import hashlib
 import json
+import logging
 import os
+import sqlite3
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from time import sleep
 
 from hackerspace_backend.adapters.budget_sheets import GoogleSheetsJournal
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
-from hackerspace_backend.application.budget_reports import project_incoming
+from hackerspace_backend.application.budget_reports import IncomingReport, project_incoming
+
+_LOG = logging.getLogger(__name__)
+
+
+class JournalSync:
+    def __init__(
+        self,
+        store: SqliteBudgetStore,
+        destination: str,
+        projection: Callable[[], IncomingReport],
+        publish: Callable[[IncomingReport], None],
+    ) -> None:
+        self._store = store
+        self._destination = destination
+        self._projection = projection
+        self._publish = publish
+
+    def run_once(self, *, force: bool = False) -> bool:
+        report = self._projection()
+        contents = json.dumps([row.cells() for row in report.factual_rows], ensure_ascii=False)
+        fingerprint = hashlib.sha256(contents.encode()).hexdigest()
+        if not force and self._store.projection_checkpoint(self._destination) == fingerprint:
+            return False
+        self._publish(report)
+        self._store.record_projection_checkpoint(self._destination, fingerprint)
+        return True
+
+    def watch(self, interval: int) -> None:
+        while True:
+            try:
+                self.run_once()
+            except (OSError, ValueError, KeyError, sqlite3.OperationalError):
+                _LOG.warning("Budget journal sync failed. Will retry.")
+            sleep(interval)
 
 
 def main() -> None:
@@ -15,24 +54,49 @@ def main() -> None:
     parser.add_argument("catalog", type=Path, help="JSON with payment names and period labels")
     parser.add_argument("spreadsheet_id")
     parser.add_argument("projection_tab_id", type=int)
+    parser.add_argument("--watch", type=int, metavar="SECONDS", help="poll for journal changes")
+    parser.add_argument(
+        "--access-token-file", type=Path, help="read a fresh OAuth token per request"
+    )
     arguments = parser.parse_args()
     if not arguments.database.is_file():
         parser.error("budget database does not exist")
-    catalog = json.loads(arguments.catalog.read_text(encoding="utf-8"))
-    cases, refunds = SqliteBudgetStore(arguments.database).report_snapshot()
-    report = project_incoming(
-        cases,
-        counterparties=catalog["counterparties"],
-        period_labels={
-            date.fromisoformat(month): label for month, label in catalog["period_labels"].items()
-        },
-        refunds=refunds,
+    if arguments.watch is not None and arguments.watch <= 0:
+        parser.error("--watch must be a positive number of seconds")
+    store = SqliteBudgetStore(arguments.database)
+
+    def projection() -> IncomingReport:
+        catalog = json.loads(arguments.catalog.read_text(encoding="utf-8"))
+        cases, refunds = store.report_snapshot()
+        return project_incoming(
+            cases,
+            counterparties=catalog["counterparties"],
+            period_labels={
+                date.fromisoformat(month): label
+                for month, label in catalog["period_labels"].items()
+            },
+            refunds=refunds,
+            include_plan=False,
+        )
+
+    token_path: Path | None = arguments.access_token_file
+
+    def access_token() -> str:
+        if token_path is not None:
+            return token_path.read_text(encoding="utf-8").strip()
+        return os.environ["GOOGLE_SHEETS_ACCESS_TOKEN"]
+
+    sheet = GoogleSheetsJournal(arguments.spreadsheet_id, arguments.projection_tab_id, access_token)
+    sync = JournalSync(
+        store,
+        f"{arguments.spreadsheet_id}:{arguments.projection_tab_id}",
+        projection,
+        sheet.publish,
     )
-    GoogleSheetsJournal(
-        arguments.spreadsheet_id,
-        arguments.projection_tab_id,
-        lambda: os.environ["GOOGLE_SHEETS_ACCESS_TOKEN"],
-    ).publish(report)
+    if arguments.watch is None:
+        sync.run_once(force=True)
+    else:
+        sync.watch(arguments.watch)
 
 
 if __name__ == "__main__":

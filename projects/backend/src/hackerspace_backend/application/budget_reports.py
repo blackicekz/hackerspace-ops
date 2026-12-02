@@ -62,6 +62,7 @@ def project_incoming(
     counterparties: Mapping[str, str],
     period_labels: Mapping[date, str],
     refunds: Iterable[AllocatedRefund] = (),
+    include_plan: bool = True,
 ) -> IncomingReport:
     """Build the incoming view from one consistent snapshot of budget cases."""
     planned_rows = []
@@ -79,7 +80,7 @@ def project_incoming(
         lines = factual
         status: Literal["План", "Факт"] = "Факт"
         paid_on = payment.decision.received_on or case.evidence.paid_on
-        if payment.plan_amount:
+        if include_plan and payment.plan_amount:
             lines = payment.candidate or payment.agreed
             status = "План"
 

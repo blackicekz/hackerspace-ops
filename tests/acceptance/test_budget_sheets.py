@@ -2,11 +2,15 @@ import json
 import unittest
 from dataclasses import replace
 from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.request import Request
 
 from hackerspace_backend.adapters.budget_sheets import GoogleSheetsJournal
+from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget_reports import IncomingJournalRow, IncomingReport
 from hackerspace_backend.domain.budget_payment import Purpose
+from hackerspace_backend.infrastructure.budget_export import JournalSync
 
 
 class BudgetSheetsTest(unittest.TestCase):
@@ -54,3 +58,47 @@ class BudgetSheetsTest(unittest.TestCase):
         empty = json.loads(body)["requests"][0]["updateCells"]
         self.assertEqual(update["range"], empty["range"])
         self.assertEqual(1, len(empty["rows"]))
+
+    def test_sync_retries_after_failure_and_remembers_success_after_restart(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            target = "test-sheet:42"
+            sent: list[IncomingReport] = []
+            report = IncomingReport(0, 0, 0, (), (), 0)
+            unavailable = True
+
+            def publish(snapshot: IncomingReport) -> None:
+                if unavailable:
+                    raise OSError("test transport unavailable")
+                sent.append(snapshot)
+
+            store = SqliteBudgetStore(path)
+            sync = JournalSync(store, target, lambda: report, publish)
+            with self.assertRaises(OSError):
+                sync.run_once()
+            self.assertIsNone(store.projection_checkpoint(target))
+
+            unavailable = False
+            reopened = SqliteBudgetStore(path)
+            sync = JournalSync(reopened, target, lambda: report, publish)
+            self.assertTrue(sync.run_once())
+            self.assertFalse(sync.run_once())
+            self.assertEqual([report], sent)
+
+            month = date(2026, 12, 1)
+            row = IncomingJournalRow(
+                "case",
+                0,
+                month,
+                "@resident",
+                40_000,
+                month,
+                "22Декабрь",
+                Purpose.CONTRIBUTION,
+                "Факт",
+                "",
+            )
+            report = replace(report, factual_rows=(row,), confirmed_amount=40_000)
+            reopened_again = SqliteBudgetStore(path)
+            self.assertTrue(JournalSync(reopened_again, target, lambda: report, publish).run_once())
+            self.assertEqual(report, sent[-1])

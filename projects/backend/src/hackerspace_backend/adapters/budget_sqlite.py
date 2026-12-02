@@ -83,6 +83,10 @@ CREATE TABLE IF NOT EXISTS budget_admin_notification (
 CREATE TABLE IF NOT EXISTS budget_notification_delivery (
     source_ref TEXT PRIMARY KEY REFERENCES budget_admin_notification(source_ref)
 );
+CREATE TABLE IF NOT EXISTS budget_projection_checkpoint (
+    destination TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS budget_provider_notice (
     actor_id INTEGER PRIMARY KEY
 );
@@ -394,6 +398,22 @@ class SqliteBudgetStore:
                     (refund_id, source.payment_id, source.position, amount)
                     for source, amount in totals.items()
                 ),
+            )
+
+    def projection_checkpoint(self, destination: str) -> str | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT fingerprint FROM budget_projection_checkpoint WHERE destination = ?",
+                (destination,),
+            ).fetchone()
+            return str(row[0]) if row is not None else None
+
+    def record_projection_checkpoint(self, destination: str, fingerprint: str) -> None:
+        with self._connection(write=True) as connection:
+            connection.execute(
+                "INSERT INTO budget_projection_checkpoint VALUES (?, ?) "
+                "ON CONFLICT (destination) DO UPDATE SET fingerprint = excluded.fingerprint",
+                (destination, fingerprint),
             )
 
     def report_snapshot(self) -> tuple[tuple[BudgetCase, ...], tuple[AllocatedRefund, ...]]:
