@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from hackerspace_agent.budget_loop import Call, Outcome
+from hackerspace_agent.budget_loop import Call, Json, Outcome
 from hackerspace_agent.infrastructure.budget_bridge import BudgetBridge
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import (
@@ -380,3 +380,31 @@ class BudgetApiTest(unittest.TestCase):
         statuses = tuple(decision.status for decision in direct.payment.decisions)
         self.assertEqual((ReceiptStatus.CONFIRMED,), statuses)
         self.assertEqual(2, len(self.store.snapshot()))
+
+    def test_model_arguments_cannot_replace_extracted_recipient_or_currency(self) -> None:
+        args: dict[str, Json] = {
+            "amount": 25_000,
+            "paid_on": self.payment_date.isoformat(),
+            "recipient": "space-recipient",
+            "currency": "KZT",
+        }
+        call = Call("record_claim", args, "claim")
+        evidence: dict[str, Json] = {
+            "amount": "25000",
+            "date": self.payment_date.isoformat(),
+            "recipient": "another-recipient",
+            "currency": "KZT",
+        }
+        turn = BudgetTurn(1, "attachment", True)
+        for attachment in (
+            evidence,
+            {**evidence, "recipient": None},
+            {**evidence, "recipient": "space-recipient", "currency": "USD"},
+        ):
+            result = asyncio.run(BudgetBridge(self.budget, turn, attachment).execute(call))
+            self.assertEqual(Outcome.CLARIFY, result.outcome)
+        self.assertEqual((), self.store.snapshot())
+        valid = {**evidence, "recipient": "space-recipient", "amount": "26000"}
+        result = asyncio.run(BudgetBridge(self.budget, turn, valid).execute(call))
+        self.assertEqual(Outcome.OK, result.outcome)
+        self.assertEqual(26_000, result.data["claimed_amount"])

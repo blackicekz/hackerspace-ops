@@ -52,6 +52,7 @@ BUDGET_TOOLS = (
                 "recipient": _TEXT,
                 "transaction_ref": _TEXT,
                 "payer_label": _TEXT,
+                "currency": _TEXT,
                 "route_id": _TEXT,
             },
             ["amount", "paid_on"],
@@ -80,6 +81,7 @@ BUDGET_TOOLS = (
                 "amount": _AMOUNT,
                 "received_on": _TEXT,
                 "payer_label": _TEXT,
+                "currency": _TEXT,
                 "recipient": _TEXT,
                 "transaction_ref": _TEXT,
             },
@@ -156,6 +158,32 @@ def _rows(data: dict[str, Json]) -> tuple[dict[str, Json], ...]:
     return tuple(objects)
 
 
+def _receipt_evidence(
+    data: dict[str, Json],
+    attachment: dict[str, Json] | None,
+    date_key: str,
+) -> ReceiptEvidence:
+    if attachment is None:
+        return ReceiptEvidence(
+            _amount(data),
+            date.fromisoformat(_required_text(data, date_key)),
+            _text(data, "recipient"),
+            _text(data, "transaction_ref"),
+            _text(data, "payer_label"),
+            (_text(data, "currency") or "KZT").upper(),
+        )
+    amount = _required_text(attachment, "amount")
+    currency = _required_text(attachment, "currency").upper()
+    return ReceiptEvidence(
+        int(amount),
+        date.fromisoformat(_required_text(attachment, "date")),
+        _text(attachment, "recipient"),
+        _text(attachment, "transaction_ref"),
+        _text(attachment, "sender"),
+        currency,
+    )
+
+
 def _allocation(data: dict[str, Json]) -> tuple[AllocationLine, ...]:
     lines = []
     for row in _rows(data):
@@ -201,9 +229,15 @@ def _view(case: BudgetCase) -> dict[str, Json]:
 class BudgetBridge:
     """Compose the assistant's tools with backend use cases in the local runtime."""
 
-    def __init__(self, budget: Budget, turn: BudgetTurn) -> None:
+    def __init__(
+        self,
+        budget: Budget,
+        turn: BudgetTurn,
+        attachment: dict[str, Json] | None = None,
+    ) -> None:
         self._budget = budget
         self._turn = turn
+        self._attachment = attachment
         self._refund_id: str | None = None
 
     @property
@@ -233,13 +267,7 @@ class BudgetBridge:
                 case "record_claim":
                     case = self._budget.record_assertion(
                         self._turn,
-                        ReceiptEvidence(
-                            _amount(data),
-                            date.fromisoformat(_required_text(data, "paid_on")),
-                            _text(data, "recipient"),
-                            _text(data, "transaction_ref"),
-                            _text(data, "payer_label"),
-                        ),
+                        _receipt_evidence(data, self._attachment, "paid_on"),
                         route_id=_text(data, "route_id"),
                     )
                     self._turn = replace(self._turn, payment_id=case.payment.id)
@@ -261,13 +289,7 @@ class BudgetBridge:
                 case "record_known_receipt":
                     case = self._budget.record_known_receipt(
                         self._turn,
-                        ReceiptEvidence(
-                            _amount(data),
-                            date.fromisoformat(_required_text(data, "received_on")),
-                            _text(data, "recipient"),
-                            _text(data, "transaction_ref"),
-                            _required_text(data, "payer_label"),
-                        ),
+                        _receipt_evidence(data, self._attachment, "received_on"),
                     )
                     self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "confirm_receipt":

@@ -41,6 +41,11 @@ class ReceiptEvidence:
     recipient_ref: str | None
     transaction_ref: str | None = None
     payer_label: str | None = None
+    currency: str = "KZT"
+
+    def __post_init__(self) -> None:
+        if self.currency != "KZT":
+            raise ValueError("only KZT transfers to the space can be recorded")
 
 
 @dataclass(frozen=True)

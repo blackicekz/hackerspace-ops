@@ -115,6 +115,10 @@ class TelegramBudget:
             _LOG.info("Resident chat membership lookup was unavailable")
             resident = False
 
+        try:
+            receipt = await self._extract(message, bot)
+        except TelegramError:
+            receipt = {"status": "unavailable"}
         bridge = BudgetBridge(
             self._budget,
             BudgetTurn(
@@ -124,11 +128,8 @@ class TelegramBudget:
                 target,
                 message.date.astimezone(ZoneInfo("Asia/Almaty")).date(),
             ),
+            attachment=receipt,
         )
-        try:
-            receipt = await self._extract(message, bot)
-        except TelegramError:
-            receipt = {"status": "unavailable"}
         result = await self._loop.run(
             Request(message.text or message.caption or "", receipt), bridge
         )
