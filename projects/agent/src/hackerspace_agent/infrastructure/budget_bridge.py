@@ -71,7 +71,7 @@ BUDGET_TOOLS = (
         "record_allocation",
         "Record the proposed or agreed complete split. Periods are first-of-month ISO dates. "
         "For another resident use the stated @username. Leave resident_id absent for own payment.",
-        _schema({"lines": {"type": "array", "items": _LINE}}, ["lines"]),
+        _schema({"lines": {"type": "array", "items": _LINE}, "reason": _TEXT}, ["lines"]),
     ),
     Tool(
         "record_known_receipt",
@@ -289,7 +289,9 @@ class BudgetBridge:
                         {"route_id": transfer.id, "status": "awaiting_space_transfer"},
                     )
                 case "record_allocation":
-                    case = self._budget.record_allocation(self._turn, _allocation(data))
+                    case = self._budget.record_allocation(
+                        self._turn, _allocation(data), reason=_text(data, "reason")
+                    )
                 case "record_known_receipt":
                     case = self._budget.record_known_receipt(
                         self._turn,

@@ -1,5 +1,8 @@
 import asyncio
+import json
+import sqlite3
 import unittest
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -509,3 +512,39 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual(8, self.store.resident_by_username("NewNick"))
         self.assertEqual("@payer", proposed.submitter_label)
         self.assertEqual("8", proposed.payment.candidate[0].resident_id)
+
+    def test_allocation_replacement_keeps_cash_and_records_predecessor(self) -> None:
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "receipt", True),
+            ReceiptEvidence(25_000, self.payment_date, "space-recipient"),
+        ).payment
+        accountant = BudgetTurn(2, "confirm", payment_id=claim.id)
+        december = date(2026, 12, 1)
+        january = date(2027, 1, 1)
+        self.budget.record_allocation(
+            accountant, (AllocationLine(Purpose.CONTRIBUTION, 25_000, december, "1"),)
+        )
+        self.budget.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=25_000,
+            received_on=self.payment_date,
+        )
+        correction = BudgetTurn(2, "correction", payment_id=claim.id)
+        replacement = (AllocationLine(Purpose.CONTRIBUTION, 25_000, january, "1"),)
+        for _ in range(2):
+            payment = self.budget.record_allocation(
+                correction, replacement, reason="Corrected target month"
+            ).payment
+            self.assertEqual(25_000, payment.cash_amount)
+            self.assertEqual(replacement, payment.factual_lines)
+        with closing(sqlite3.connect(self.path)) as database:
+            rows = database.execute(
+                "SELECT actor_id, source_ref, reason, previous_lines, replacement_lines "
+                "FROM budget_allocation_edit WHERE payment_id = ?",
+                (claim.id,),
+            ).fetchall()
+        ((actor, source, reason, previous, current),) = rows
+        self.assertEqual((2, "correction", "Corrected target month"), (actor, source, reason))
+        self.assertEqual(december.isoformat(), json.loads(previous)[0]["period"])
+        self.assertEqual(january.isoformat(), json.loads(current)[0]["period"])

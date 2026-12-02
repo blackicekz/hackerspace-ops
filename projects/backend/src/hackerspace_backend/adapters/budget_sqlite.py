@@ -1,12 +1,14 @@
+import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date
 from pathlib import Path
 
 from hackerspace_backend.application.budget import (
     AdminNotification,
+    AllocationEditSource,
     BudgetCase,
     InabilityReason,
     IntermediaryTransfer,
@@ -71,6 +73,16 @@ CREATE TABLE IF NOT EXISTS budget_receipt_decision (
     received_amount INTEGER,
     received_on TEXT,
     PRIMARY KEY (case_id, position)
+);
+CREATE TABLE IF NOT EXISTS budget_allocation_edit (
+    id INTEGER PRIMARY KEY,
+    payment_id TEXT NOT NULL REFERENCES budget_case(id),
+    actor_id INTEGER NOT NULL,
+    source_ref TEXT NOT NULL,
+    reason TEXT,
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    previous_lines TEXT NOT NULL,
+    replacement_lines TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS budget_allocation (
     case_id TEXT NOT NULL REFERENCES budget_case(id),
@@ -370,7 +382,13 @@ class SqliteBudgetStore:
             ids = connection.execute("SELECT id FROM budget_case ORDER BY rowid")
             return tuple(self._read(connection, case_id) for (case_id,) in ids)
 
-    def update(self, payment_id: str, change: Callable[[BudgetCase], BudgetCase]) -> BudgetCase:
+    def update(
+        self,
+        payment_id: str,
+        change: Callable[[BudgetCase], BudgetCase],
+        *,
+        allocation_edit: AllocationEditSource | None = None,
+    ) -> BudgetCase:
         with self._connection(write=True) as connection:
             before = self._read(connection, payment_id)
             after = change(before)
@@ -382,6 +400,21 @@ class SqliteBudgetStore:
                     raise ValueError("changing a contribution linked to a refund needs review")
                 connection.execute(
                     "DELETE FROM budget_refund_limit WHERE payment_id = ?", (payment_id,)
+                )
+            previous, replacement = before.payment.agreed, after.payment.agreed
+            if allocation_edit is not None and previous and previous != replacement:
+                connection.execute(
+                    "INSERT INTO budget_allocation_edit "
+                    "(payment_id, actor_id, source_ref, reason, previous_lines, replacement_lines) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        payment_id,
+                        allocation_edit.actor_id,
+                        allocation_edit.source_ref,
+                        allocation_edit.reason,
+                        json.dumps([asdict(line) for line in previous], default=str),
+                        json.dumps([asdict(line) for line in replacement], default=str),
+                    ),
                 )
             if after != before:
                 self._write_payment(connection, after.payment)

@@ -83,6 +83,13 @@ class IntermediaryTransfer:
             raise ValueError("target period must be the first day of a month")
 
 
+@dataclass(frozen=True)
+class AllocationEditSource:
+    actor_id: int
+    source_ref: str
+    reason: str | None = None
+
+
 class BudgetRepository(Protocol):
     def resident_by_username(self, username: str) -> int | None: ...
 
@@ -106,7 +113,13 @@ class BudgetRepository(Protocol):
 
     def get(self, payment_id: str) -> BudgetCase: ...
 
-    def update(self, payment_id: str, change: Callable[[BudgetCase], BudgetCase]) -> BudgetCase: ...
+    def update(
+        self,
+        payment_id: str,
+        change: Callable[[BudgetCase], BudgetCase],
+        *,
+        allocation_edit: AllocationEditSource | None = None,
+    ) -> BudgetCase: ...
 
 
 class InabilityReason(StrEnum):
@@ -271,6 +284,8 @@ class Budget:
         self,
         turn: BudgetTurn,
         lines: tuple[AllocationLine, ...],
+        *,
+        reason: str | None = None,
     ) -> BudgetCase:
         case = self._repository.get(self._bound_id(turn))
         self._check_case_access(turn, case)
@@ -292,7 +307,13 @@ class Budget:
                 payment = payment.propose(normalized)
             return replace(case, payment=payment)
 
-        return self._repository.update(self._bound_id(turn), change)
+        return self._repository.update(
+            self._bound_id(turn),
+            change,
+            allocation_edit=AllocationEditSource(turn.actor_id, turn.source_ref, reason)
+            if accountant
+            else None,
+        )
 
     def _identify_beneficiary(self, turn: BudgetTurn, line: AllocationLine) -> AllocationLine:
         if line.purpose is not Purpose.CONTRIBUTION:
