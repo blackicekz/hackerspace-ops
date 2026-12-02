@@ -35,6 +35,8 @@ def private_update(
     message.message_id = message_id
     message.date = datetime(2026, 12, 2, tzinfo=UTC)
     message.from_user.id = actor
+    message.from_user.username = f"test{actor}"
+    message.from_user.full_name = "Test actor"
     message.from_user.is_bot = False
     message.text = text
     message.photo = ()

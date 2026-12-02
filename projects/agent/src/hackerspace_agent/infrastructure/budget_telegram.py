@@ -107,11 +107,13 @@ class TelegramBudget:
             )
         if target is None and message.reply_to_message is None and message.text:
             target = self._store.unambiguous_claim_for_actor(sender.id)
+        username = sender.username
         try:
             membership = await bot.get_chat_member(self._resident_chat_id, sender.id)
             resident = membership.status in {"creator", "administrator", "member"} or bool(
                 membership.status == "restricted" and getattr(membership, "is_member", False)
             )
+            self._store.observe_telegram_identity(sender.id, username, resident=resident)
         except TelegramError:
             _LOG.info("Resident chat membership lookup was unavailable")
             resident = False
@@ -128,6 +130,7 @@ class TelegramBudget:
                 resident,
                 target,
                 message.date.astimezone(ZoneInfo("Asia/Almaty")).date(),
+                f"@{username}" if username else sender.full_name,
             ),
             attachment=receipt,
             attachment_fingerprint=fingerprint,

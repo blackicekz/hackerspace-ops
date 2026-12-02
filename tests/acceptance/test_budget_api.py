@@ -491,3 +491,21 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual(first.payment.id, second.payment.id)
         self.assertNotEqual(first.payment.id, distinct.payment.id)
         self.assertEqual(2, len(SqliteBudgetStore(self.path).snapshot()))
+
+    def test_contribution_resolves_explicit_resident_username_to_stable_id(self) -> None:
+        self.store.observe_telegram_identity(8, "OriginalNick", resident=True)
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "payer", True, actor_label="@payer"),
+            ReceiptEvidence(25_000, self.payment_date, "space-recipient"),
+        )
+        line = AllocationLine(
+            Purpose.CONTRIBUTION, 25_000, date(2026, 12, 1), resident_id="@originalnick"
+        )
+        proposed = self.budget.record_allocation(
+            BudgetTurn(1, "for-resident", True, claim.payment.id), (line,)
+        )
+        self.store.observe_telegram_identity(8, "NewNick", resident=True)
+        self.assertIsNone(self.store.resident_by_username("OriginalNick"))
+        self.assertEqual(8, self.store.resident_by_username("NewNick"))
+        self.assertEqual("@payer", proposed.submitter_label)
+        self.assertEqual("8", proposed.payment.candidate[0].resident_id)

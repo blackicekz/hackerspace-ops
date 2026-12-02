@@ -32,6 +32,7 @@ class BudgetTurn:
     is_resident: bool = False
     payment_id: str | None = None
     local_date: date | None = None
+    actor_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class BudgetCase:
     payment: Payment
     submitted_by: int
     evidence: ReceiptEvidence
+    submitter_label: str | None = None
 
     def credits(self, actor_id: int) -> bool:
         lines = self.payment.agreed or self.payment.candidate
@@ -82,6 +84,8 @@ class IntermediaryTransfer:
 
 
 class BudgetRepository(Protocol):
+    def resident_by_username(self, username: str) -> int | None: ...
+
     def recent_claims(self) -> tuple[BudgetCase, ...]: ...
 
     def contribution_history(self, resident_id: str) -> dict[date, int]: ...
@@ -202,7 +206,9 @@ class Budget:
                 )
             )
         return self._repository.record_claim(
-            BudgetCase(payment, turn.actor_id, evidence), route_id=route_id, fingerprint=fingerprint
+            BudgetCase(payment, turn.actor_id, evidence, turn.actor_label),
+            route_id=route_id,
+            fingerprint=fingerprint,
         )
 
     def record_known_receipt(self, turn: BudgetTurn, evidence: ReceiptEvidence) -> BudgetCase:
@@ -268,12 +274,7 @@ class Budget:
     ) -> BudgetCase:
         case = self._repository.get(self._bound_id(turn))
         self._check_case_access(turn, case)
-        normalized = tuple(
-            replace(line, resident_id=str(turn.actor_id))
-            if turn.is_resident and line.purpose is Purpose.CONTRIBUTION and not line.resident_id
-            else line
-            for line in lines
-        )
+        normalized = tuple(self._identify_beneficiary(turn, line) for line in lines)
         if self._tariffs and any(
             line.tariff_version_id is not None and line.tariff_version_id not in self._tariffs
             for line in normalized
@@ -289,9 +290,21 @@ class Budget:
                 if any(line.purpose is Purpose.DONATION and line.period for line in normalized):
                     raise ValueError("the accountant assigns donation periods")
                 payment = payment.propose(normalized)
-            return BudgetCase(payment, case.submitted_by, case.evidence)
+            return replace(case, payment=payment)
 
         return self._repository.update(self._bound_id(turn), change)
+
+    def _identify_beneficiary(self, turn: BudgetTurn, line: AllocationLine) -> AllocationLine:
+        if line.purpose is not Purpose.CONTRIBUTION:
+            return line
+        if line.resident_id and line.resident_id.startswith("@"):
+            resident = self._repository.resident_by_username(line.resident_id[1:])
+            if resident is None:
+                raise ValueError("unknown resident username; identify the intended beneficiary")
+            return replace(line, resident_id=str(resident))
+        if line.resident_id is None and turn.is_resident:
+            return replace(line, resident_id=str(turn.actor_id))
+        return line
 
     def record_receipt_decision(
         self,
@@ -307,7 +320,7 @@ class Budget:
         )
 
         def change(case: BudgetCase) -> BudgetCase:
-            return BudgetCase(case.payment.decide(decision), case.submitted_by, case.evidence)
+            return replace(case, payment=case.payment.decide(decision))
 
         return self._repository.update(self._bound_id(turn), change)
 

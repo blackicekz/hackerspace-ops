@@ -28,6 +28,11 @@ from hackerspace_backend.domain.budget_refund import (
 )
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS budget_telegram_identity (
+    actor_id INTEGER PRIMARY KEY,
+    username TEXT UNIQUE COLLATE NOCASE,
+    is_resident INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS budget_case (
     id TEXT PRIMARY KEY,
     submitted_by INTEGER NOT NULL,
@@ -36,6 +41,7 @@ CREATE TABLE IF NOT EXISTS budget_case (
     recipient_ref TEXT,
     transaction_ref TEXT,
     payer_label TEXT,
+    submitter_label TEXT,
     UNIQUE (recipient_ref, transaction_ref)
 );
 CREATE TABLE IF NOT EXISTS budget_intermediary (
@@ -133,9 +139,11 @@ class SqliteBudgetStore:
         with self._connection() as connection:
             connection.executescript(_SCHEMA)
         with self._connection(write=True) as connection:
-            case_columns = connection.execute("PRAGMA table_info(budget_case)")
-            if all(column[1] != "payer_label" for column in case_columns):
+            case_columns = {row[1] for row in connection.execute("PRAGMA table_info(budget_case)")}
+            if "payer_label" not in case_columns:
                 connection.execute("ALTER TABLE budget_case ADD COLUMN payer_label TEXT")
+            if "submitter_label" not in case_columns:
+                connection.execute("ALTER TABLE budget_case ADD COLUMN submitter_label TEXT")
             columns = connection.execute("PRAGMA table_info(budget_allocation)")
             if all(column[1] != "comment" for column in columns):
                 connection.execute(
@@ -243,7 +251,7 @@ class SqliteBudgetStore:
                 case = existing
             else:
                 connection.execute(
-                    "INSERT INTO budget_case VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO budget_case VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         case.payment.id,
                         case.submitted_by,
@@ -252,6 +260,7 @@ class SqliteBudgetStore:
                         evidence.recipient_ref,
                         evidence.transaction_ref,
                         evidence.payer_label,
+                        case.submitter_label,
                     ),
                 )
                 self._write_payment(connection, case.payment)
@@ -318,6 +327,32 @@ class SqliteBudgetStore:
                     net = line.amount - returned.get(source, 0)
                     totals[line.period] = totals.get(line.period, 0) + net
         return totals
+
+    def observe_telegram_identity(
+        self, actor_id: int, username: str | None, *, resident: bool
+    ) -> None:
+        with self._connection(write=True) as connection:
+            if username is not None:
+                connection.execute(
+                    "UPDATE budget_telegram_identity SET username = NULL "
+                    "WHERE username = ? AND actor_id <> ?",
+                    (username, actor_id),
+                )
+            connection.execute(
+                "INSERT INTO budget_telegram_identity VALUES (?, ?, ?) "
+                "ON CONFLICT (actor_id) DO UPDATE "
+                "SET username = excluded.username, is_resident = excluded.is_resident",
+                (actor_id, username, resident),
+            )
+
+    def resident_by_username(self, username: str) -> int | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT actor_id FROM budget_telegram_identity "
+                "WHERE username = ? AND is_resident = 1",
+                (username,),
+            ).fetchone()
+            return int(row[0]) if row is not None else None
 
     def recent_claims(self) -> tuple[BudgetCase, ...]:
         with self._connection() as connection:
@@ -588,13 +623,13 @@ class SqliteBudgetStore:
     def _read(connection: sqlite3.Connection, payment_id: str) -> BudgetCase:
         case = connection.execute(
             "SELECT submitted_by, claimed_amount, paid_on, recipient_ref, "
-            "transaction_ref, payer_label "
+            "transaction_ref, payer_label, submitter_label "
             "FROM budget_case WHERE id = ?",
             (payment_id,),
         ).fetchone()
         if case is None:
             raise KeyError(payment_id)
-        submitted_by, amount, paid_on, recipient_ref, transaction_ref, payer_label = case
+        submitted_by, amount, paid_on, recipient_ref, transaction_ref, payer, submitter = case
         decision_rows = connection.execute(
             "SELECT status, source_ref, actor_id, received_amount, received_on "
             "FROM budget_receipt_decision WHERE case_id = ? ORDER BY position",
@@ -637,8 +672,9 @@ class SqliteBudgetStore:
             payment,
             submitted_by,
             ReceiptEvidence(
-                amount, date.fromisoformat(paid_on), recipient_ref, transaction_ref, payer_label
+                amount, date.fromisoformat(paid_on), recipient_ref, transaction_ref, payer
             ),
+            submitter,
         )
 
     @staticmethod
