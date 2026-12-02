@@ -114,7 +114,15 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 )
             )
             await accountant.accept_notice(private_update(4, "/budget_accept", actor=202))
-            await accountant.handle(private_update(5, "Получен", reply_to=301, actor=202), bot)
+            choices = private_update(5, "/budget_case", actor=202)
+            await accountant.select_case(choices, bot, None)
+            self.assertIn(f"/budget_case {case_id}", choices.message.reply_text.await_args.args[0])
+            self.assertIsNone(reopened.payment_for_message("telegram:202:105"))
+            await accountant.select_case(
+                private_update(6, f"/budget_case {case_id}", actor=202), bot, case_id
+            )
+            self.assertEqual(case_id, reopened.payment_for_message("telegram:202:106"))
+            await accountant.handle(private_update(7, "Получен", reply_to=106, actor=202), bot)
             self.assertEqual(60_000, reopened.get(case_id).payment.cash_amount)
 
     async def test_mixed_contribution_fixture_replays_through_transport(self) -> None:

@@ -138,3 +138,7 @@ python -m hackerspace_backend.infrastructure.budget_export \
 
 This exports the current incoming journal and linked refund reversals. Keep
 historical and manual rows on separate tabs.
+
+If the original card is unavailable, the accountant can use `/budget_case` to
+list recent claims, send `/budget_case PAYMENT_ID`, and reply to the resulting
+card with the decision.

@@ -43,7 +43,12 @@ def build_application(
         async def accept_budget_notice(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             await budget.accept_notice(update)
 
+        async def select_budget_case(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            args = context.args or []
+            await budget.select_case(update, context.bot, " ".join(args) if args else None)
+
         application.add_handler(CommandHandler("budget_accept", accept_budget_notice))
+        application.add_handler(CommandHandler("budget_case", select_budget_case))
         application.add_handler(
             MessageHandler(
                 filters.ChatType.PRIVATE

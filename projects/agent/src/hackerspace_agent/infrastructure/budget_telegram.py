@@ -50,6 +50,41 @@ class TelegramBudget:
         self._store.accept_provider_notice(message.from_user.id)
         await message.reply_text("Можно прислать квитанцию или сообщение о платеже.")
 
+    async def select_case(self, update: Update, bot: Bot, payment_id: str | None) -> None:
+        message = update.message
+        if message is None or message.chat.type != "private":
+            return
+        sender = message.from_user
+        if sender is None or sender.is_bot:
+            return
+        turn = BudgetTurn(sender.id, _reference(message.chat_id, message.message_id))
+        try:
+            if payment_id is None:
+                candidates = self._budget.accountant_cases(turn)
+                if not candidates:
+                    await message.reply_text("Заявленных платежей пока нет.")
+                    return
+                choices = "\n".join(
+                    f"{case.evidence.paid_on:%d.%m.%Y} · {case.payment.claimed_amount} ₸ · "
+                    f"заявитель {case.submitted_by} · /budget_case {case.payment.id}"
+                    for case in candidates
+                )
+                await message.reply_text(f"Выберите платёж по его номеру:\n{choices}")
+                return
+            case = self._budget.select_accountant_case(turn, payment_id)
+        except PermissionError:
+            await message.reply_text("Эта операция доступна бухгалтеру.")
+            await self.deliver_notifications(bot)
+            return
+        except KeyError:
+            await message.reply_text("Платёж с таким номером не найден.")
+            return
+        reply = await message.reply_text(
+            f"Выбран платёж {case.payment.id}, {case.payment.claimed_amount} ₸ "
+            f"от {case.evidence.paid_on:%d.%m.%Y}. Ответьте на это сообщение с решением."
+        )
+        self._store.bind_message(_reference(reply.chat_id, reply.message_id), case.payment.id)
+
     async def handle(self, update: Update, bot: Bot) -> None:
         message = update.message
         if message is None or message.chat.type != "private":

@@ -193,6 +193,17 @@ class SqliteBudgetStore:
                     totals[line.period] = totals.get(line.period, 0) + net
         return totals
 
+    def recent_claims(self) -> tuple[BudgetCase, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT payment.id FROM budget_case AS payment "
+                "WHERE 'claimed' = ("
+                "SELECT decision.status FROM budget_receipt_decision AS decision "
+                "WHERE decision.case_id = payment.id ORDER BY decision.position DESC LIMIT 1"
+                ") ORDER BY payment.rowid DESC LIMIT 10"
+            )
+            return tuple(self._read(connection, payment_id) for (payment_id,) in rows)
+
     def snapshot(self) -> tuple[BudgetCase, ...]:
         with self._connection() as connection:
             ids = connection.execute("SELECT id FROM budget_case ORDER BY rowid")

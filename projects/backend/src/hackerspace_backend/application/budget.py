@@ -50,6 +50,8 @@ class BudgetCase:
 
 
 class BudgetRepository(Protocol):
+    def recent_claims(self) -> tuple[BudgetCase, ...]: ...
+
     def contribution_history(self, resident_id: str) -> dict[date, int]: ...
 
     def record_claim(self, case: BudgetCase) -> BudgetCase: ...
@@ -145,6 +147,14 @@ class Budget:
         if not turn.is_resident:
             return {}
         return self._repository.contribution_history(str(turn.actor_id))
+
+    def accountant_cases(self, turn: BudgetTurn) -> tuple[BudgetCase, ...]:
+        self._require_accountant(turn)
+        return self._repository.recent_claims()
+
+    def select_accountant_case(self, turn: BudgetTurn, payment_id: str) -> BudgetCase:
+        self._require_accountant(turn)
+        return self._repository.get(payment_id)
 
     def read_case(self, turn: BudgetTurn) -> BudgetCase:
         case = self._repository.get(self._bound_id(turn))
@@ -255,5 +265,5 @@ class Budget:
     @staticmethod
     def _bound_id(turn: BudgetTurn) -> str:
         if turn.payment_id is None:
-            raise ValueError("select a payment before attempting this operation")
+            raise ValueError("reply to a payment card or select a case with /budget_case")
         return turn.payment_id
