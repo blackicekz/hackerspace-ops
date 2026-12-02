@@ -96,3 +96,14 @@ agreement and donation period assignment. The API contract names one owner for
 terminal inability notifications and specifies the resident confirmation refusal
 test. These changes address the review findings at the contract level. The test
 and production implementation remain to be run.
+
+## Current verification
+
+The implementation is on [draft PR #9](https://github.com/blackicekz/hackerspace-ops/pull/9).
+The earlier execution checkpoint records the design phase. B12/A09 now runs
+through the Telegram handler, agent loop, budget API and a temporary SQLite
+database using scripted model responses. The live provider evaluation reads the
+same versioned fixture and checks both the first clarification and the final
+financial state. That evaluation still needs a configured model and API key.
+The Sheets synchronization currently has offline request and retry tests. A
+dedicated external test tab has yet to be verified.

@@ -1,0 +1,114 @@
+import json
+import os
+import re
+import unittest
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from hackerspace_agent.adapters.budget_openai import OpenAIBudget
+from hackerspace_agent.budget_loop import BudgetLoop, Request
+from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS, BudgetBridge
+from hackerspace_agent.infrastructure.budget_runtime import UuidIdentifierGenerator
+from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
+from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn
+from hackerspace_backend.application.budget_reports import project_incoming
+from hackerspace_backend.domain.budget_tariff import TariffVersion
+
+_FIXTURE = Path(__file__).parents[1] / "fixtures/space-budget/mixed-contribution.json"
+
+
+@unittest.skipUnless(os.getenv("HACKERSPACE_RUN_BUDGET_LIVE_EVAL") == "1", "live eval is opt-in")
+class BudgetLiveEval(unittest.IsolatedAsyncioTestCase):
+    async def test_mixed_contribution_b12_a09(self) -> None:
+        api_key = os.getenv("OPENAI_API_KEY")
+        model = os.getenv("HACKERSPACE_BUDGET_MODEL")
+        if not api_key or not model:
+            self.fail("Set OPENAI_API_KEY and HACKERSPACE_BUDGET_MODEL to run the live evaluation.")
+
+        fixture = json.loads(_FIXTURE.read_text(encoding="utf-8"))
+        steps = fixture["steps"]
+        oracle = fixture["evaluator_only"]
+        resident = int(fixture["roles"]["resident"])
+        accountant = int(fixture["roles"]["accountant"])
+        recipient = str(fixture["setup"]["space_recipient"]["value"])
+        transfer_date = date(2026, 12, 2)
+        month = date(2026, 12, 1)
+        tariffs = tuple(
+            TariffVersion(f"tariff-{index}", name, amount, date(2026, 11, 1))
+            for index, (name, amount) in enumerate(fixture["setup"]["tariffs_kzt"].items())
+        )
+        loop = BudgetLoop(OpenAIBudget(api_key, model), BUDGET_TOOLS)
+
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "budget.sqlite"
+            store = SqliteBudgetStore(database)
+            service = Budget(
+                store,
+                UuidIdentifierGenerator(),
+                store,
+                BudgetRoles(accountant, 203, 204),
+                frozenset({recipient}),
+                tariffs,
+            )
+            first = BudgetBridge(
+                service, BudgetTurn(resident, "receipt", True, None, transfer_date)
+            )
+            clarification = await loop.run(
+                Request("", receipt={"text": steps[0]["input"]["synthetic_receipt_text"]}), first
+            )
+            self.assertIsNone(clarification.inability)
+            question = clarification.reply.casefold()
+            self.assertIn("?", question)
+            self.assertIn("донат", question)
+            for amount in (40, 20):
+                self.assertRegex(question, re.compile(rf"\b{amount}(?:[\s\u00a0]*000|\s*тыс)"))
+            (claimed,) = store.snapshot()
+            self.assertEqual(0, claimed.payment.cash_amount)
+            self.assertEqual((), claimed.payment.candidate)
+
+            case_id = claimed.payment.id
+            second = BudgetBridge(
+                service, BudgetTurn(resident, "explanation", True, case_id, transfer_date)
+            )
+            answer = await loop.run(Request(steps[1]["input"]["text"]), second)
+            self.assertIsNone(answer.inability)
+            pending = store.get(case_id).payment
+            expected = oracle["resident_allocation_recorded"]
+            self.assertEqual(expected["receipt_status"], pending.decision.status)
+            self.assertEqual(expected["cash_delta_kzt"], pending.cash_amount)
+            self.assertEqual(expected["agreed_rows"], len(pending.agreed))
+            self.assertEqual(
+                {"contribution": (40_000, month), "donation": (20_000, None)},
+                {str(line.purpose): (line.amount, line.period) for line in pending.candidate},
+            )
+            self.assertEqual(2, len(pending.candidate))
+
+            third = BudgetBridge(
+                service,
+                BudgetTurn(accountant, "accountant-card-reply", False, case_id, transfer_date),
+            )
+            result = await loop.run(Request(steps[2]["input"]["text"]), third)
+            self.assertIsNone(result.inability)
+            cases = store.snapshot()
+            report = project_incoming(
+                cases,
+                counterparties={case_id: "@test-resident"},
+                period_labels={month: "22Декабрь"},
+            )
+            final = oracle["final"]
+            self.assertEqual(final["receipt_count"], len(cases))
+            self.assertEqual(final["receipt_status"], cases[0].payment.decision.status)
+            self.assertEqual(final["cash_delta_kzt"], report.net_cash_movement)
+            self.assertCountEqual(
+                final["rows"],
+                [
+                    {
+                        "kind": row.purpose,
+                        "amount_kzt": row.amount,
+                        "target_period": row.target_month.strftime("%Y-%m"),
+                    }
+                    for row in report.factual_rows
+                ],
+            )
+            self.assertEqual((), store.notifications())
