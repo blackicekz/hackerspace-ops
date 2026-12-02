@@ -408,3 +408,71 @@ class BudgetApiTest(unittest.TestCase):
         result = asyncio.run(BudgetBridge(self.budget, turn, valid).execute(call))
         self.assertEqual(Outcome.OK, result.outcome)
         self.assertEqual(26_000, result.data["claimed_amount"])
+
+    def test_three_month_prepayment_projects_one_receipt_and_three_periods(self) -> None:
+        months = (date(2026, 12, 1), date(2027, 1, 1), date(2027, 2, 1))
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "prepayment", True),
+            ReceiptEvidence(60_000, self.payment_date, "space-recipient", payer_label="Resident"),
+        ).payment
+        resident = BudgetTurn(1, "periods", True, claim.id)
+        accountant = BudgetTurn(2, "confirm", payment_id=claim.id)
+        proposed = self.budget.record_allocation(
+            resident,
+            tuple(AllocationLine(Purpose.CONTRIBUTION, 20_000, month) for month in months),
+        ).payment
+        self.assertEqual(0, proposed.cash_amount)
+        self.budget.record_allocation(accountant, proposed.candidate)
+        self.budget.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=60_000,
+            received_on=self.payment_date,
+        )
+
+        report = project_incoming(
+            self.store.snapshot(),
+            counterparties={},
+            period_labels=dict(zip(months, ("22Декабрь", "23Январь", "24Февраль"), strict=True)),
+        )
+        self.assertEqual(60_000, report.net_cash_movement)
+        self.assertEqual(1, len(self.store.snapshot()))
+        self.assertEqual(months, tuple(row.target_month for row in report.factual_rows))
+        self.assertEqual(
+            {(month, Purpose.CONTRIBUTION): 20_000 for month in months},
+            report.period_totals(),
+        )
+        self.assertTrue(all(row.paid_on == self.payment_date for row in report.factual_rows))
+
+    def test_named_guest_donation_keeps_purpose_without_resident_profile(self) -> None:
+        guest = BudgetTurn(8, "guest")
+        claim = self.budget.record_assertion(
+            guest,
+            ReceiptEvidence(8_000, self.payment_date, "space-recipient", payer_label="Guest donor"),
+        ).payment
+        donor_reply = BudgetTurn(8, "donation-purpose", payment_id=claim.id)
+        self.budget.record_allocation(
+            donor_reply, (AllocationLine(Purpose.DONATION, 8_000, comment="Flood cleanup"),)
+        )
+        accountant = BudgetTurn(2, "confirm-guest", payment_id=claim.id)
+        month = date(2026, 12, 1)
+        line = self.budget.read_case(accountant).payment.candidate[0]
+        self.assertIsNone(line.resident_id)
+        self.budget.record_allocation(
+            accountant, (AllocationLine(line.purpose, line.amount, month, comment=line.comment),)
+        )
+        self.budget.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=8_000,
+            received_on=self.payment_date,
+        )
+
+        report = project_incoming(
+            self.store.snapshot(), counterparties={}, period_labels={month: "22Декабрь"}
+        )
+        (row,) = report.factual_rows
+        self.assertEqual("Guest donor", row.counterparty)
+        self.assertEqual("Flood cleanup", row.comment)
+        self.assertEqual({(month, Purpose.DONATION): 8_000}, report.period_totals())
+        self.assertEqual(8_000, report.net_cash_movement)

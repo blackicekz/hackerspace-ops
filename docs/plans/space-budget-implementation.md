@@ -111,8 +111,8 @@ dedicated external test tab has yet to be verified.
 | First-queue scenario | Current verification |
 |---|---|
 | B01 | API acceptance tests cover accountant entry and confirmation of an existing claim. |
-| B02 | The backend supports multiple periods. A dedicated three-month dialogue replay is still open. |
-| B03 | API and Telegram replay cover donation in a mixed payment. A named guest donation dialogue is still open. |
+| B02 | API acceptance test covers one confirmed receipt and three contribution months. Model dialogue remains unverified. |
+| B03 | API acceptance tests cover a named guest donation and its purpose. Telegram replay covers the mixed payment. |
 | B04 | API tests cover receipt identity and same-amount distinct transfers. Forwarding without a bank reference still needs an operator decision. |
 | B05 | API and SQLite test covers actual payout, repeated allocation and the cumulative limit. |
 | B12 | Deterministic Telegram replay covers the initial question, split and confirmation. Live model evaluation is still open. |

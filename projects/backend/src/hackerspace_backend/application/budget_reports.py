@@ -87,11 +87,14 @@ def project_incoming(
         for position, line in enumerate(lines):
             if line.period is None:
                 continue
+            counterparty = counterparties.get(payment.id) or case.evidence.payer_label
+            if not counterparty:
+                raise KeyError(f"missing display name for payment {payment.id}")
             row = IncomingJournalRow(
                 payment.id,
                 position,
                 paid_on,
-                counterparties[payment.id],
+                counterparty,
                 line.amount,
                 line.period,
                 period_labels[line.period],
