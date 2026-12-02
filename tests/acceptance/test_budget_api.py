@@ -312,11 +312,26 @@ class BudgetApiTest(unittest.TestCase):
     def test_intermediary_route_creates_only_the_space_receipt(self) -> None:
         month = date(2026, 12, 1)
         resident = BudgetTurn(1, "first-leg", True)
-        route = self.budget.record_intermediary(
-            resident, intermediary_id=8, asset="USDT", reported_amount="50", period=month
+        self.store.observe_telegram_identity(8, "intermediary", resident=True)
+        result = asyncio.run(
+            BudgetBridge(self.budget, resident).execute(
+                Call(
+                    "record_intermediary_transfer",
+                    {
+                        "intermediary_username": "@intermediary",
+                        "asset": "USDT",
+                        "reported_amount": "50",
+                        "period": month.isoformat(),
+                    },
+                    "first-leg",
+                )
+            )
         )
+        self.assertEqual(Outcome.OK, result.outcome)
+        route_id = str(result.data["route_id"])
         self.assertEqual((), self.store.snapshot())
-        self.assertEqual(route, SqliteBudgetStore(self.path).get_intermediary(route.id))
+        route = SqliteBudgetStore(self.path).get_intermediary(route_id)
+        self.assertEqual(8, route.intermediary_id)
 
         intermediary = BudgetTurn(8, "space-leg", True)
         evidence = ReceiptEvidence(25_000, self.payment_date, "space-recipient", "actual-bank-id")

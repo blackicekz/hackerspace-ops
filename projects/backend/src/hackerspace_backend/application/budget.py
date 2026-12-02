@@ -171,13 +171,22 @@ class Budget:
         self,
         turn: BudgetTurn,
         *,
-        intermediary_id: int,
+        intermediary_id: int | None = None,
+        intermediary_username: str | None = None,
         asset: str,
         reported_amount: str,
         period: date | None,
     ) -> IntermediaryTransfer:
         if not turn.is_resident:
             self._forbid(turn)
+        if intermediary_id is not None and intermediary_username is not None:
+            raise ValueError("provide one intermediary reference")
+        if intermediary_username is not None:
+            intermediary_id = self._repository.resident_by_username(
+                intermediary_username.removeprefix("@")
+            )
+        if intermediary_id is None:
+            raise ValueError("identify a known resident as intermediary")
         return self._repository.record_intermediary(
             IntermediaryTransfer(
                 self._identifiers.new_id(),

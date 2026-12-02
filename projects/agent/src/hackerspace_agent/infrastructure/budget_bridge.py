@@ -61,10 +61,16 @@ BUDGET_TOOLS = (
     Tool(
         "record_intermediary_transfer",
         "Record a transfer to an intermediary without creating a space receipt. "
-        "Ask for the intermediary ID, asset and amount when absent.",
+        "Ask for the intermediary @username, asset and amount when absent.",
         _schema(
-            {"intermediary_id": _AMOUNT, "asset": _TEXT, "reported_amount": _TEXT, "period": _TEXT},
-            ["intermediary_id", "asset", "reported_amount"],
+            {
+                "intermediary_id": _AMOUNT,
+                "intermediary_username": _TEXT,
+                "asset": _TEXT,
+                "reported_amount": _TEXT,
+                "period": _TEXT,
+            },
+            ["asset", "reported_amount"],
         ),
     ),
     Tool(
@@ -279,7 +285,12 @@ class BudgetBridge:
                     period = _text(data, "period")
                     transfer = self._budget.record_intermediary(
                         self._turn,
-                        intermediary_id=_integer(data, "intermediary_id", minimum=1),
+                        intermediary_id=(
+                            _integer(data, "intermediary_id", minimum=1)
+                            if data.get("intermediary_id") is not None
+                            else None
+                        ),
+                        intermediary_username=_text(data, "intermediary_username"),
                         asset=_required_text(data, "asset"),
                         reported_amount=_required_text(data, "reported_amount"),
                         period=date.fromisoformat(period) if period else None,
