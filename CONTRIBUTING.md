@@ -26,6 +26,18 @@ same canonical documents: specifications in [`specs/`](specs/README.md), develop
 
 6. Open a Pull Request using the template; it must contain `Closes #<number>`.
 
+## Local pre-commit hook
+
+From the repository root, enable the tracked hook once per checkout:
+
+```sh
+git config --local core.hooksPath .githooks
+```
+
+The hook builds and checks a temporary snapshot of the staged files with Docker Compose.
+It uses the same formatting, lint, typing, architecture and test checks as CI, and blocks
+the commit if any check fails. Docker must be running when you commit.
+
 ## Development principles
 
 - Follow the existing architecture and specifications.
