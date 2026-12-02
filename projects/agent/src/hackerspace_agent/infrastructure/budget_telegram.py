@@ -75,8 +75,8 @@ class TelegramBudget:
                 return
             case = self._budget.select_accountant_case(turn, payment_id)
         except PermissionError:
-            await message.reply_text("Эта операция доступна бухгалтеру.")
             await self.deliver_notifications(bot)
+            await message.reply_text("Эта операция доступна бухгалтеру.")
             return
         except KeyError:
             await message.reply_text("Платёж с таким номером не найден.")
@@ -140,6 +140,7 @@ class TelegramBudget:
         )
         if bridge.payment_id is not None:
             self._store.bind_message(source, bridge.payment_id)
+        await self.deliver_notifications(bot)
         reply = await message.reply_text(result.reply)
         if bridge.payment_id is not None:
             self._store.bind_message(_reference(reply.chat_id, reply.message_id), bridge.payment_id)
@@ -153,7 +154,6 @@ class TelegramBudget:
             )
         ):
             await self._send_accountant_card(bot, source, bridge.payment_id)
-        await self.deliver_notifications(bot)
 
     async def _send_accountant_card(self, bot: Bot, source: str, payment_id: str) -> None:
         if self._store.has_accountant_card(source):

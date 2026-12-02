@@ -5,12 +5,14 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
-from hackerspace_agent.budget_loop import BudgetLoop, Call, Json, Reply
+from hackerspace_agent.budget_loop import BudgetLoop, Call, Json, Reply, Unsupported
+from hackerspace_agent.infrastructure.bootstrap import build_application
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import Budget, BudgetRoles
 from telegram import Bot, Update
+from telegram.error import TelegramError
 
 from .test_budget_loop import ScriptedModel
 
@@ -308,3 +310,44 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(0, after.payment.cash_amount)
             self.assertEqual((), after.payment.factual_lines)
             self.assertEqual((), store.notifications())
+
+    async def test_telegram_startup_retries_pending_administrator_alert(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            roles = BudgetRoles(202, 203, 204)
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            bot.send_message.side_effect = TelegramError("synthetic delivery failure")
+
+            def runtime(*actions: Call | Reply | Unsupported) -> TelegramBudget:
+                store = SqliteBudgetStore(path)
+                return TelegramBudget(
+                    Budget(store, TestIds(), store, roles, frozenset({"space"})),
+                    store,
+                    BudgetLoop(ScriptedModel(*actions), BUDGET_TOOLS),
+                    TestReceiptReader(),
+                    -100123,
+                    roles.accountant_id,
+                )
+
+            first = runtime(Unsupported())
+            await first.accept_notice(private_update(1, "/budget_accept"))
+            request = private_update(2, "Сделай неподдерживаемую операцию")
+            request.message.reply_text.side_effect = TelegramError("synthetic reply failure")
+            with self.assertRaises(TelegramError):
+                await first.handle(request, bot)
+
+            reopened = SqliteBudgetStore(path)
+            (pending,) = reopened.notifications(pending_only=True)
+            self.assertEqual(203, pending.destination)
+            bot.send_message.reset_mock(side_effect=True)
+            app = build_application("123456:test-token", -100123, runtime())
+            callback = app.post_init
+            assert callback is not None
+            startup = MagicMock()
+            startup.bot = bot
+            await callback(startup)
+            await callback(startup)
+            self.assertEqual(1, bot.send_message.await_count)
+            self.assertEqual(203, bot.send_message.await_args.args[0])
+            self.assertEqual((), reopened.notifications(pending_only=True))

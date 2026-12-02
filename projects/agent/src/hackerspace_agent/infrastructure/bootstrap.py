@@ -20,7 +20,16 @@ from hackerspace_agent.infrastructure.config import load_bot_config, load_budget
 def build_application(
     token: str, test_chat_id: int, budget: TelegramBudget | None = None
 ) -> Application[Any, Any, Any, Any, Any, Any]:
-    application = ApplicationBuilder().token(token).build()
+    builder = ApplicationBuilder().token(token)
+    if budget is not None:
+
+        async def resume_budget_notifications(
+            application: Application[Any, Any, Any, Any, Any, Any],
+        ) -> None:
+            await budget.deliver_notifications(application.bot)
+
+        builder.post_init(resume_budget_notifications)
+    application = builder.build()
 
     async def handle(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message
