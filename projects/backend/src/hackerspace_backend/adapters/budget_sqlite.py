@@ -213,13 +213,21 @@ class SqliteBudgetStore:
             ).fetchone()
             if matched is not None:
                 existing = self._read(connection, str(matched[0]))
+                decision = case.payment.decision
+                known_receipt = decision.status is ReceiptStatus.CONFIRMED
                 if not self._same_receipt(existing.evidence, evidence) or (
-                    existing.submitted_by != case.submitted_by
+                    not known_receipt
+                    and existing.submitted_by != case.submitted_by
                     and not existing.credits(case.submitted_by)
                 ):
                     raise ValueError("existing transaction requires manual reconciliation")
+                self._check_route(connection, route_id, existing.payment.id)
+                if known_receipt and existing.payment.decision.status is ReceiptStatus.CLAIMED:
+                    existing = replace(existing, payment=existing.payment.decide(decision))
+                    self._write_payment(connection, existing.payment)
+                if known_receipt and existing.payment.decision.status is ReceiptStatus.NOT_RECEIVED:
+                    raise ValueError("changing a final receipt decision requires manual review")
                 case = existing
-                self._check_route(connection, route_id, case.payment.id)
             else:
                 connection.execute(
                     "INSERT INTO budget_case VALUES (?, ?, ?, ?, ?, ?, ?)",

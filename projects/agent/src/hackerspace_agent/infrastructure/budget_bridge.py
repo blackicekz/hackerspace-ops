@@ -72,6 +72,21 @@ BUDGET_TOOLS = (
         _schema({"lines": {"type": "array", "items": _LINE}}, ["lines"]),
     ),
     Tool(
+        "record_known_receipt",
+        "Record a confirmed incoming transfer reported directly by the accountant. "
+        "Use confirm_receipt if the turn is already bound to a payment.",
+        _schema(
+            {
+                "amount": _AMOUNT,
+                "received_on": _TEXT,
+                "payer_label": _TEXT,
+                "recipient": _TEXT,
+                "transaction_ref": _TEXT,
+            },
+            ["amount", "received_on", "payer_label"],
+        ),
+    ),
+    Tool(
         "confirm_receipt",
         "Record the accountant's explicit confirmation of actual receipt with an ISO date.",
         _schema({"amount": _AMOUNT, "received_on": _TEXT}, ["amount", "received_on"]),
@@ -165,6 +180,7 @@ def _view(case: BudgetCase) -> dict[str, Json]:
         "case_id": payment.id,
         "status": payment.decision.status,
         "claimed_amount": payment.claimed_amount,
+        "payer_label": case.evidence.payer_label,
         "confirmed_amount": payment.cash_amount,
         "allocation_state": "proposed" if payment.candidate else "agreed" if lines else "missing",
         "lines": [
@@ -242,6 +258,18 @@ class BudgetBridge:
                     )
                 case "record_allocation":
                     case = self._budget.record_allocation(self._turn, _allocation(data))
+                case "record_known_receipt":
+                    case = self._budget.record_known_receipt(
+                        self._turn,
+                        ReceiptEvidence(
+                            _amount(data),
+                            date.fromisoformat(_required_text(data, "received_on")),
+                            _text(data, "recipient"),
+                            _text(data, "transaction_ref"),
+                            _required_text(data, "payer_label"),
+                        ),
+                    )
+                    self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "confirm_receipt":
                     case = self._budget.record_receipt_decision(
                         self._turn,

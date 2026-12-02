@@ -193,6 +193,24 @@ class Budget:
             BudgetCase(payment, turn.actor_id, evidence), route_id=route_id
         )
 
+    def record_known_receipt(self, turn: BudgetTurn, evidence: ReceiptEvidence) -> BudgetCase:
+        self._require_accountant(turn)
+        if turn.payment_id is not None:
+            raise ValueError("confirm the selected payment instead of creating a receipt")
+        if not evidence.payer_label:
+            raise ValueError("identify the payer")
+        if evidence.recipient_ref and evidence.recipient_ref not in self._recipient_refs:
+            raise RecipientMismatch("receipt destination differs from the space's destination")
+        decision = ReceiptDecision(
+            ReceiptStatus.CONFIRMED,
+            turn.source_ref,
+            turn.actor_id,
+            evidence.amount,
+            evidence.paid_on,
+        )
+        payment = Payment(self._identifiers.new_id(), evidence.amount, (decision,))
+        return self._repository.record_claim(BudgetCase(payment, turn.actor_id, evidence))
+
     def capabilities(self, turn: BudgetTurn) -> tuple[str, ...]:
         roles = (
             ("accountant", turn.actor_id == self._roles.accountant_id),

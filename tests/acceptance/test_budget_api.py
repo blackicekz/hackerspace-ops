@@ -342,3 +342,41 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual((final,), self.store.snapshot())
         self.assertEqual(25_000, final.payment.cash_amount)
         self.assertEqual({month: 25_000}, self.budget.contribution_history(resident))
+
+    def test_accountant_manual_receipt_is_confirmed_and_repeat_is_one_payment(self) -> None:
+        accountant = BudgetTurn(2, "known-receipt")
+        evidence = ReceiptEvidence(
+            25_000, self.payment_date, "space-recipient", "bank-known", "Payer"
+        )
+        with self.assertRaises(PermissionError):
+            self.budget.record_known_receipt(BudgetTurn(1, "not-accountant", True), evidence)
+        claimed = self.budget.record_assertion(BudgetTurn(1, "claim", True), evidence)
+
+        bridge = BudgetBridge(self.budget, accountant)
+        result = asyncio.run(
+            bridge.execute(
+                Call(
+                    "record_known_receipt",
+                    {
+                        "amount": 25_000,
+                        "received_on": self.payment_date.isoformat(),
+                        "transaction_ref": "bank-known",
+                        "recipient": "space-recipient",
+                        "payer_label": "Payer",
+                    },
+                    "known",
+                )
+            )
+        )
+        self.assertEqual(Outcome.OK, result.outcome)
+        self.assertEqual(claimed.payment.id, bridge.payment_id)
+        merged = self.budget.record_known_receipt(accountant, evidence)
+        self.assertEqual(25_000, merged.payment.cash_amount)
+        self.assertEqual((), merged.payment.factual_lines)
+        direct = self.budget.record_known_receipt(
+            BudgetTurn(2, "direct"),
+            ReceiptEvidence(15_000, self.payment_date, None, payer_label="Another payer"),
+        )
+        statuses = tuple(decision.status for decision in direct.payment.decisions)
+        self.assertEqual((ReceiptStatus.CONFIRMED,), statuses)
+        self.assertEqual(2, len(self.store.snapshot()))
