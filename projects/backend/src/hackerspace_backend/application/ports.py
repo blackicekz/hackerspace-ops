@@ -1,6 +1,6 @@
 from typing import Protocol
 
-from src.domain import Event
+from hackerspace_backend.domain import Event
 
 
 class EventRepository(Protocol):

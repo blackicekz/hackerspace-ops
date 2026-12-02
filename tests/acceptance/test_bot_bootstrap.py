@@ -1,7 +1,7 @@
 import unittest
 
-from src.adapters.telegram_bootstrap import BootstrapCommand, reply_for
-from src.infrastructure.config import ConfigurationError, load_bot_config
+from hackerspace_agent.adapters.telegram_bootstrap import BootstrapCommand, reply_for
+from hackerspace_agent.infrastructure.config import ConfigurationError, load_bot_config
 
 TEST_CHAT_ID = -100123456
 

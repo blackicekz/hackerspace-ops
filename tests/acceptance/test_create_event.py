@@ -2,9 +2,9 @@ import unittest
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from src.adapters.in_memory import FixedIdentifierGenerator, InMemoryEventRepository
-from src.adapters.message_input import EventInstructionHandler
-from src.application import CreateEvent, CreateEventCommand
+from hackerspace_backend.adapters.in_memory import FixedIdentifierGenerator, InMemoryEventRepository
+from hackerspace_backend.adapters.message_input import EventInstructionHandler
+from hackerspace_backend.application import CreateEvent, CreateEventCommand
 
 
 @dataclass(frozen=True)

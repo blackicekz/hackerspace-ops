@@ -50,6 +50,15 @@ canonical check apply to human developers and to coding agents. Humans start wit
 [`CLAUDE.md`](CLAUDE.md) adapter). Both lead to the same canonical documents under `docs/` and
 `specs/`.
 
+Enable the repository's pre-commit hook once per checkout:
+
+```sh
+git config --local core.hooksPath .githooks
+```
+
+With Docker running, the hook runs the same checks as CI against the staged files and
+blocks the commit if any check fails.
+
 ## Running the bot
 
 Copy `.env.example` to `.env`, fill in real values, and never commit `.env`:

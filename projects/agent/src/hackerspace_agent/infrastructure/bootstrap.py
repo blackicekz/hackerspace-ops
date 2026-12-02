@@ -4,8 +4,8 @@ from typing import Any
 from telegram import Update
 from telegram.ext import Application, ApplicationBuilder, CommandHandler, ContextTypes
 
-from src.adapters.telegram_bootstrap import BootstrapCommand, reply_for
-from src.infrastructure.config import load_bot_config
+from hackerspace_agent.adapters.telegram_bootstrap import BootstrapCommand, reply_for
+from hackerspace_agent.infrastructure.config import load_bot_config
 
 
 def build_application(token: str, test_chat_id: int) -> Application[Any, Any, Any, Any, Any, Any]:

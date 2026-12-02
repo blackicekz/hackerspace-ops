@@ -1,7 +1,7 @@
 import unittest
 from datetime import UTC, datetime
 
-from src.domain import Event
+from hackerspace_backend.domain import Event
 
 
 class EventTest(unittest.TestCase):

@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from src.application.ports import EventRepository, IdentifierGenerator
-from src.domain import Event
+from hackerspace_backend.application.ports import EventRepository, IdentifierGenerator
+from hackerspace_backend.domain import Event
 
 
 @dataclass(frozen=True)

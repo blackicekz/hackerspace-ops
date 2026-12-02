@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+# Check the exact contents being committed, including partially staged files.
+snapshot=$(mktemp -d)
+trap 'rm -rf "$snapshot"' EXIT
+git checkout-index --all --prefix="$snapshot/"
+cd "$snapshot"
+COMPOSE_PROJECT_NAME=hackerspace-ops-pre-commit docker compose run --build --rm -T app check
