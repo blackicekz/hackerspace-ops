@@ -11,6 +11,9 @@ responsibilities in the current session, not independently running LLM agents. S
 responsibilities needed by the Issue; there is no mandatory `specification -> architecture ->
 developer -> reviewer` pipeline.
 
+For a feature with new behavior or cross-component contracts, use the
+[SDLC](../development/sdlc.md) to develop and verify the slice within this Issue workflow.
+
 ## Procedure
 
 0. **Read the Issue and repository instructions.** Read the referenced GitHub Issue, inspect the

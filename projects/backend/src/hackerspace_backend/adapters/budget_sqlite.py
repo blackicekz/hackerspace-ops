@@ -1,0 +1,524 @@
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+
+from hackerspace_backend.application.budget import (
+    AdminNotification,
+    BudgetCase,
+    InabilityReason,
+    ReceiptEvidence,
+)
+from hackerspace_backend.domain.budget_payment import (
+    AllocationLine,
+    Payment,
+    Purpose,
+    ReceiptDecision,
+    ReceiptStatus,
+)
+from hackerspace_backend.domain.budget_refund import (
+    AllocatedRefund,
+    ContributionSource,
+    Refund,
+    RefundLimit,
+    RefundLine,
+)
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS budget_case (
+    id TEXT PRIMARY KEY,
+    submitted_by INTEGER NOT NULL,
+    claimed_amount INTEGER NOT NULL,
+    paid_on TEXT NOT NULL,
+    recipient_ref TEXT,
+    transaction_ref TEXT,
+    UNIQUE (recipient_ref, transaction_ref)
+);
+CREATE TABLE IF NOT EXISTS budget_claim_source (
+    source_ref TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES budget_case(id)
+);
+CREATE TABLE IF NOT EXISTS budget_receipt_decision (
+    case_id TEXT NOT NULL REFERENCES budget_case(id),
+    position INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    source_ref TEXT NOT NULL,
+    actor_id INTEGER NOT NULL,
+    received_amount INTEGER,
+    received_on TEXT,
+    PRIMARY KEY (case_id, position)
+);
+CREATE TABLE IF NOT EXISTS budget_allocation (
+    case_id TEXT NOT NULL REFERENCES budget_case(id),
+    kind TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    purpose TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    period TEXT,
+    resident_id TEXT,
+    tariff_version_id TEXT,
+    comment TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (case_id, kind, position)
+);
+CREATE TABLE IF NOT EXISTS budget_admin_notification (
+    source_ref TEXT PRIMARY KEY,
+    destination INTEGER NOT NULL,
+    case_id TEXT,
+    reason TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS budget_notification_delivery (
+    source_ref TEXT PRIMARY KEY REFERENCES budget_admin_notification(source_ref)
+);
+CREATE TABLE IF NOT EXISTS budget_provider_notice (
+    actor_id INTEGER PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS budget_accountant_card (
+    source_ref TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS budget_message_binding (
+    message_ref TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES budget_case(id)
+);
+CREATE TABLE IF NOT EXISTS budget_refund (
+    id TEXT PRIMARY KEY,
+    amount INTEGER NOT NULL,
+    paid_on TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    source_ref TEXT NOT NULL UNIQUE,
+    cash_location TEXT
+);
+CREATE TABLE IF NOT EXISTS budget_refund_limit (
+    payment_id TEXT REFERENCES budget_case(id),
+    position INTEGER NOT NULL,
+    amount INTEGER NOT NULL,
+    decision_ref TEXT NOT NULL,
+    PRIMARY KEY (payment_id, position)
+);
+CREATE TABLE IF NOT EXISTS budget_refund_line (
+    refund_id TEXT REFERENCES budget_refund(id),
+    payment_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    amount INTEGER NOT NULL,
+    PRIMARY KEY (refund_id, payment_id, position),
+    FOREIGN KEY (payment_id, position) REFERENCES budget_refund_limit(payment_id, position)
+);
+"""
+
+
+class SqliteBudgetStore:
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        with self._connection() as connection:
+            connection.executescript(_SCHEMA)
+        with self._connection(write=True) as connection:
+            columns = connection.execute("PRAGMA table_info(budget_allocation)")
+            if all(column[1] != "comment" for column in columns):
+                connection.execute(
+                    "ALTER TABLE budget_allocation ADD COLUMN comment TEXT NOT NULL DEFAULT ''"
+                )
+
+    @contextmanager
+    def _connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        connection = sqlite3.connect(self._path)
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    def record_claim(self, case: BudgetCase) -> BudgetCase:
+        evidence = case.evidence
+        source = case.payment.decision.source_ref
+        with self._connection(write=True) as connection:
+            matched = connection.execute(
+                "SELECT case_id FROM budget_claim_source WHERE source_ref = ?", (source,)
+            ).fetchone()
+            if matched is not None:
+                return self._read(connection, str(matched[0]))
+
+            matched = connection.execute(
+                "SELECT id FROM budget_case WHERE recipient_ref = ? AND transaction_ref = ?",
+                (evidence.recipient_ref, evidence.transaction_ref),
+            ).fetchone()
+            if matched is not None:
+                existing = self._read(connection, str(matched[0]))
+                if existing.evidence != evidence or existing.submitted_by != case.submitted_by:
+                    raise ValueError("existing transaction requires manual reconciliation")
+                case = existing
+            else:
+                connection.execute(
+                    "INSERT INTO budget_case VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        case.payment.id,
+                        case.submitted_by,
+                        evidence.amount,
+                        evidence.paid_on.isoformat(),
+                        evidence.recipient_ref,
+                        evidence.transaction_ref,
+                    ),
+                )
+                self._write_payment(connection, case.payment)
+            connection.execute(
+                "INSERT INTO budget_claim_source VALUES (?, ?)", (source, case.payment.id)
+            )
+            return case
+
+    def get(self, payment_id: str) -> BudgetCase:
+        with self._connection() as connection:
+            return self._read(connection, payment_id)
+
+    def contribution_history(self, resident_id: str) -> dict[date, int]:
+        cases, refunds = self.report_snapshot()
+        returned: dict[ContributionSource, int] = {}
+        for refund in refunds:
+            for refund_line in refund.lines:
+                returned[refund_line.source] = (
+                    returned.get(refund_line.source, 0) + refund_line.amount
+                )
+
+        totals: dict[date, int] = {}
+        for case in cases:
+            for position, line in enumerate(case.payment.factual_lines):
+                if (
+                    line.purpose is Purpose.CONTRIBUTION
+                    and line.resident_id == resident_id
+                    and line.period is not None
+                ):
+                    source = ContributionSource(case.payment.id, position)
+                    net = line.amount - returned.get(source, 0)
+                    totals[line.period] = totals.get(line.period, 0) + net
+        return totals
+
+    def snapshot(self) -> tuple[BudgetCase, ...]:
+        with self._connection() as connection:
+            ids = connection.execute("SELECT id FROM budget_case ORDER BY rowid")
+            return tuple(self._read(connection, case_id) for (case_id,) in ids)
+
+    def update(self, payment_id: str, change: Callable[[BudgetCase], BudgetCase]) -> BudgetCase:
+        with self._connection(write=True) as connection:
+            before = self._read(connection, payment_id)
+            after = change(before)
+            if after.payment.factual_lines != before.payment.factual_lines:
+                linked = connection.execute(
+                    "SELECT 1 FROM budget_refund_line WHERE payment_id = ?", (payment_id,)
+                ).fetchone()
+                if linked is not None:
+                    raise ValueError("changing a contribution linked to a refund needs review")
+                connection.execute(
+                    "DELETE FROM budget_refund_limit WHERE payment_id = ?", (payment_id,)
+                )
+            if after != before:
+                self._write_payment(connection, after.payment)
+            return after
+
+    def record_refund(self, refund: Refund) -> Refund:
+        with self._connection(write=True) as connection:
+            row = connection.execute(
+                "SELECT id, amount, paid_on, recipient, source_ref, cash_location "
+                "FROM budget_refund WHERE source_ref = ?",
+                (refund.source_ref,),
+            ).fetchone()
+            if row is not None:
+                existing = self._refund_from_row(*row)
+                if existing != replace(refund, id=existing.id):
+                    raise ValueError("source already identifies a different refund")
+                return existing
+            connection.execute(
+                "INSERT INTO budget_refund VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    refund.id,
+                    refund.amount,
+                    refund.paid_on.isoformat(),
+                    refund.recipient,
+                    refund.source_ref,
+                    refund.cash_location,
+                ),
+            )
+            return refund
+
+    def set_refund_limit(self, limit: RefundLimit) -> None:
+        with self._connection(write=True) as connection:
+            source = limit.source
+            lines = self._read(connection, source.payment_id).payment.factual_lines
+            if not 0 <= source.position < len(lines):
+                raise ValueError("refund source must be a factual contribution")
+            line = lines[source.position]
+            if line.purpose is not Purpose.CONTRIBUTION or not 0 <= limit.amount <= line.amount:
+                raise ValueError("refund limit must be within the factual contribution")
+            if limit.amount < self._used_limit(connection, source):
+                raise ValueError("limit cannot be below allocated refunds")
+            connection.execute(
+                "INSERT INTO budget_refund_limit VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (payment_id, position) DO UPDATE "
+                "SET amount = excluded.amount, decision_ref = excluded.decision_ref",
+                (source.payment_id, source.position, limit.amount, limit.decision_ref),
+            )
+
+    def allocate_refund(self, refund_id: str, lines: tuple[RefundLine, ...]) -> None:
+        totals: dict[ContributionSource, int] = {}
+        for line in lines:
+            totals[line.source] = totals.get(line.source, 0) + line.amount
+        with self._connection(write=True) as connection:
+            payout = connection.execute(
+                "SELECT amount FROM budget_refund WHERE id = ?", (refund_id,)
+            ).fetchone()
+            if payout is None:
+                raise KeyError(refund_id)
+            if sum(totals.values()) != payout[0]:
+                raise ValueError("allocation must equal the actual refund")
+            for source, amount in totals.items():
+                limit = connection.execute(
+                    "SELECT amount FROM budget_refund_limit WHERE payment_id = ? AND position = ?",
+                    (source.payment_id, source.position),
+                ).fetchone()
+                if (
+                    limit is None
+                    or amount + self._used_limit(connection, source, excluding=refund_id) > limit[0]
+                ):
+                    raise ValueError("refund exceeds the agreed source limit")
+            connection.execute("DELETE FROM budget_refund_line WHERE refund_id = ?", (refund_id,))
+            connection.executemany(
+                "INSERT INTO budget_refund_line VALUES (?, ?, ?, ?)",
+                (
+                    (refund_id, source.payment_id, source.position, amount)
+                    for source, amount in totals.items()
+                ),
+            )
+
+    def report_snapshot(self) -> tuple[tuple[BudgetCase, ...], tuple[AllocatedRefund, ...]]:
+        with self._connection() as connection:
+            cases = tuple(
+                self._read(connection, case_id)
+                for (case_id,) in connection.execute("SELECT id FROM budget_case ORDER BY rowid")
+            )
+            refunds = []
+            for row in connection.execute(
+                "SELECT id, amount, paid_on, recipient, source_ref, cash_location "
+                "FROM budget_refund ORDER BY rowid"
+            ):
+                refund = self._refund_from_row(*row)
+                lines = tuple(
+                    RefundLine(ContributionSource(payment_id, position), amount)
+                    for payment_id, position, amount in connection.execute(
+                        "SELECT payment_id, position, amount FROM budget_refund_line "
+                        "WHERE refund_id = ? ORDER BY payment_id, position",
+                        (refund.id,),
+                    )
+                )
+                refunds.append(AllocatedRefund(refund, lines))
+            return cases, tuple(refunds)
+
+    @staticmethod
+    def _used_limit(
+        connection: sqlite3.Connection, source: ContributionSource, *, excluding: str | None = None
+    ) -> int:
+        (amount,) = connection.execute(
+            "SELECT COALESCE(SUM(amount), 0) FROM budget_refund_line "
+            "WHERE payment_id = ? AND position = ? AND (? IS NULL OR refund_id <> ?)",
+            (source.payment_id, source.position, excluding, excluding),
+        ).fetchone()
+        return int(amount)
+
+    @staticmethod
+    def _refund_from_row(
+        refund_id: str,
+        amount: int,
+        paid_on: str,
+        recipient: str,
+        source: str,
+        cash_location: str | None,
+    ) -> Refund:
+        return Refund(
+            refund_id, amount, date.fromisoformat(paid_on), recipient, source, cash_location
+        )
+
+    def record_once(self, notification: AdminNotification) -> None:
+        with self._connection(write=True) as connection:
+            connection.execute(
+                "INSERT INTO budget_admin_notification VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (source_ref) DO NOTHING",
+                (
+                    notification.source_ref,
+                    notification.destination,
+                    notification.payment_id,
+                    notification.reason,
+                ),
+            )
+
+    def accept_provider_notice(self, actor_id: int) -> None:
+        with self._connection(write=True) as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_provider_notice VALUES (?)", (actor_id,)
+            )
+
+    def has_provider_notice(self, actor_id: int) -> bool:
+        with self._connection() as connection:
+            return (
+                connection.execute(
+                    "SELECT 1 FROM budget_provider_notice WHERE actor_id = ?", (actor_id,)
+                ).fetchone()
+                is not None
+            )
+
+    def has_accountant_card(self, source_ref: str) -> bool:
+        with self._connection() as connection:
+            return (
+                connection.execute(
+                    "SELECT 1 FROM budget_accountant_card WHERE source_ref = ?", (source_ref,)
+                ).fetchone()
+                is not None
+            )
+
+    def record_accountant_card(self, source_ref: str, message_ref: str, payment_id: str) -> None:
+        with self._connection(write=True) as connection:
+            connection.execute(
+                "INSERT INTO budget_message_binding VALUES (?, ?)", (message_ref, payment_id)
+            )
+            connection.execute("INSERT INTO budget_accountant_card VALUES (?)", (source_ref,))
+
+    def bind_message(self, message_ref: str, payment_id: str) -> None:
+        with self._connection(write=True) as connection:
+            connection.execute(
+                "INSERT INTO budget_message_binding VALUES (?, ?) "
+                "ON CONFLICT (message_ref) DO NOTHING",
+                (message_ref, payment_id),
+            )
+
+    def unambiguous_claim_for_actor(self, actor_id: int) -> str | None:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT payment.id FROM budget_case AS payment "
+                "WHERE submitted_by = ? AND 'claimed' = ("
+                "SELECT decision.status FROM budget_receipt_decision AS decision "
+                "WHERE decision.case_id = payment.id ORDER BY decision.position DESC LIMIT 1"
+                ") LIMIT 2",
+                (actor_id,),
+            ).fetchall()
+            return str(rows[0][0]) if len(rows) == 1 else None
+
+    def payment_for_message(self, message_ref: str) -> str | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT case_id FROM budget_message_binding WHERE message_ref = ?",
+                (message_ref,),
+            ).fetchone()
+            return str(row[0]) if row is not None else None
+
+    def mark_notification_delivered(self, source_ref: str) -> None:
+        with self._connection(write=True) as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_notification_delivery VALUES (?)",
+                (source_ref,),
+            )
+
+    def notifications(self, *, pending_only: bool = False) -> tuple[AdminNotification, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT destination, source_ref, case_id, reason "
+                "FROM budget_admin_notification AS notification "
+                "WHERE NOT ? OR NOT EXISTS ("
+                "SELECT 1 FROM budget_notification_delivery AS delivery "
+                "WHERE delivery.source_ref = notification.source_ref"
+                ") ORDER BY rowid",
+                (pending_only,),
+            )
+            return tuple(
+                AdminNotification(destination, source, case_id, InabilityReason(reason))
+                for destination, source, case_id, reason in rows
+            )
+
+    @staticmethod
+    def _read(connection: sqlite3.Connection, payment_id: str) -> BudgetCase:
+        case = connection.execute(
+            "SELECT submitted_by, claimed_amount, paid_on, recipient_ref, transaction_ref "
+            "FROM budget_case WHERE id = ?",
+            (payment_id,),
+        ).fetchone()
+        if case is None:
+            raise KeyError(payment_id)
+        submitted_by, amount, paid_on, recipient_ref, transaction_ref = case
+        decision_rows = connection.execute(
+            "SELECT status, source_ref, actor_id, received_amount, received_on "
+            "FROM budget_receipt_decision WHERE case_id = ? ORDER BY position",
+            (payment_id,),
+        )
+        decisions = tuple(
+            ReceiptDecision(
+                ReceiptStatus(status),
+                source_ref,
+                actor_id,
+                received_amount,
+                date.fromisoformat(received_on) if received_on is not None else None,
+            )
+            for status, source_ref, actor_id, received_amount, received_on in decision_rows
+        )
+        allocations: dict[str, list[AllocationLine]] = {"candidate": [], "agreed": []}
+        for kind, purpose, value, period, resident_id, tariff_id, comment in connection.execute(
+            "SELECT kind, purpose, amount, period, resident_id, tariff_version_id, comment "
+            "FROM budget_allocation WHERE case_id = ? ORDER BY position",
+            (payment_id,),
+        ):
+            allocations[kind].append(
+                AllocationLine(
+                    Purpose(purpose),
+                    value,
+                    date.fromisoformat(period) if period is not None else None,
+                    resident_id,
+                    tariff_id,
+                    comment,
+                )
+            )
+        payment = Payment(
+            payment_id,
+            amount,
+            decisions,
+            tuple(allocations["candidate"]),
+            tuple(allocations["agreed"]),
+        )
+        return BudgetCase(
+            payment,
+            submitted_by,
+            ReceiptEvidence(amount, date.fromisoformat(paid_on), recipient_ref, transaction_ref),
+        )
+
+    @staticmethod
+    def _write_payment(connection: sqlite3.Connection, payment: Payment) -> None:
+        connection.executemany(
+            "INSERT INTO budget_receipt_decision VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (case_id, position) DO NOTHING",
+            (
+                (
+                    payment.id,
+                    index,
+                    decision.status,
+                    decision.source_ref,
+                    decision.actor_id,
+                    decision.received_amount,
+                    decision.received_on.isoformat() if decision.received_on else None,
+                )
+                for index, decision in enumerate(payment.decisions)
+            ),
+        )
+        connection.execute("DELETE FROM budget_allocation WHERE case_id = ?", (payment.id,))
+        connection.executemany(
+            "INSERT INTO budget_allocation VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                (
+                    payment.id,
+                    kind,
+                    index,
+                    line.purpose,
+                    line.amount,
+                    line.period.isoformat() if line.period else None,
+                    line.resident_id,
+                    line.tariff_version_id,
+                    line.comment,
+                )
+                for kind, lines in (("candidate", payment.candidate), ("agreed", payment.agreed))
+                for index, line in enumerate(lines)
+            ),
+        )

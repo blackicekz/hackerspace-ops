@@ -1,0 +1,136 @@
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
+from datetime import date
+from typing import Literal
+
+from hackerspace_backend.application.budget import BudgetCase
+from hackerspace_backend.domain.budget_payment import Purpose
+from hackerspace_backend.domain.budget_refund import AllocatedRefund, ContributionSource
+
+
+@dataclass(frozen=True)
+class IncomingJournalRow:
+    case_id: str
+    position: int
+    paid_on: date
+    counterparty: str
+    amount: int
+    target_month: date
+    period_label: str
+    purpose: Purpose
+    status: Literal["План", "Факт"]
+    comment: str
+
+    def cells(self) -> tuple[str | int, ...]:
+        return (
+            self.paid_on.strftime("%d.%m.%Y"),
+            self.counterparty,
+            "Приход",
+            self.amount,
+            self.amount,
+            self.period_label,
+            "Взнос" if self.purpose is Purpose.CONTRIBUTION else "Донат",
+            self.status,
+            self.comment,
+        )
+
+
+@dataclass(frozen=True)
+class IncomingReport:
+    claimed_amount: int
+    confirmed_amount: int
+    confirmed_unallocated: int
+    planned_rows: tuple[IncomingJournalRow, ...]
+    factual_rows: tuple[IncomingJournalRow, ...]
+    refunded_amount: int
+
+    @property
+    def net_cash_movement(self) -> int:
+        return self.confirmed_amount - self.refunded_amount
+
+    def period_totals(self) -> dict[tuple[date, Purpose], int]:
+        totals: dict[tuple[date, Purpose], int] = {}
+        for row in self.factual_rows:
+            key = row.target_month, row.purpose
+            totals[key] = totals.get(key, 0) + row.amount
+        return totals
+
+
+def project_incoming(
+    cases: Iterable[BudgetCase],
+    *,
+    counterparties: Mapping[str, str],
+    period_labels: Mapping[date, str],
+    refunds: Iterable[AllocatedRefund] = (),
+) -> IncomingReport:
+    """Build the incoming view from one consistent snapshot of budget cases."""
+    planned_rows = []
+    factual_rows = []
+    claimed_amount = 0
+    confirmed_amount = 0
+    confirmed_unallocated = 0
+    for case in cases:
+        payment = case.payment
+        claimed_amount += payment.plan_amount
+        confirmed_amount += payment.cash_amount
+        factual = payment.factual_lines
+        if not factual:
+            confirmed_unallocated += payment.cash_amount
+        lines = factual
+        status: Literal["План", "Факт"] = "Факт"
+        paid_on = payment.decision.received_on or case.evidence.paid_on
+        if payment.plan_amount:
+            lines = payment.candidate or payment.agreed
+            status = "План"
+
+        for position, line in enumerate(lines):
+            if line.period is None:
+                continue
+            row = IncomingJournalRow(
+                payment.id,
+                position,
+                paid_on,
+                counterparties[payment.id],
+                line.amount,
+                line.period,
+                period_labels[line.period],
+                line.purpose,
+                status,
+                line.comment,
+            )
+            if status == "План":
+                planned_rows.append(row)
+            else:
+                factual_rows.append(row)
+    contribution_rows = {
+        ContributionSource(row.case_id, row.position): row
+        for row in factual_rows
+        if row.purpose is Purpose.CONTRIBUTION
+    }
+    refunded_amount = 0
+    for allocated in refunds:
+        refund = allocated.refund
+        refunded_amount += refund.amount
+        if sum(line.amount for line in allocated.lines) != refund.amount or any(
+            line.source not in contribution_rows for line in allocated.lines
+        ):
+            continue
+        for position, refund_line in enumerate(allocated.lines):
+            factual_rows.append(
+                replace(
+                    contribution_rows[refund_line.source],
+                    case_id=refund.id,
+                    position=position,
+                    paid_on=refund.paid_on,
+                    amount=-refund_line.amount,
+                    comment="",
+                )
+            )
+    return IncomingReport(
+        claimed_amount,
+        confirmed_amount,
+        confirmed_unallocated,
+        tuple(planned_rows),
+        tuple(factual_rows),
+        refunded_amount,
+    )

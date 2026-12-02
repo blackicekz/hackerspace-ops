@@ -23,6 +23,8 @@ coding agents and carry no rules of their own.
 
 ## Documents in this directory
 
+- [Software development lifecycle](sdlc.md) — experiment, contracts, plan, review, delivery and verification.
+
 - [Definition of Done](definition-of-done.md) — when a change is complete.
 - [Contribution norms](contribution-norms.md) — expectations for the shape and content of changes,
   including review and accountability for agent-authored work.

@@ -35,3 +35,43 @@ def _require_int(source: Mapping[str, str], name: str) -> int:
         return int(value)
     except ValueError as exc:
         raise ConfigurationError(f"Environment variable {name} must be an integer") from exc
+
+
+@dataclass(frozen=True)
+class BudgetConfig:
+    accountant_id: int
+    administrator_id: int
+    events_lead_id: int
+    resident_chat_id: int
+    recipient_refs: frozenset[str]
+    sqlite_path: str
+    api_key: str
+    model: str
+    tariffs_json: str = "[]"
+
+
+def load_budget_config(env: Mapping[str, str] | None = None) -> BudgetConfig | None:
+    source = env if env is not None else os.environ
+    enabled = source.get("HACKERSPACE_BUDGET_ENABLED", "0")
+    if enabled == "0":
+        return None
+    if enabled != "1":
+        raise ConfigurationError("HACKERSPACE_BUDGET_ENABLED must be 0 or 1")
+    recipient_refs = frozenset(
+        ref.strip()
+        for ref in _require(source, "HACKERSPACE_BUDGET_RECIPIENTS").split(",")
+        if ref.strip()
+    )
+    if not recipient_refs:
+        raise ConfigurationError("HACKERSPACE_BUDGET_RECIPIENTS must contain a recipient")
+    return BudgetConfig(
+        accountant_id=_require_int(source, "HACKERSPACE_ACCOUNTANT_ID"),
+        administrator_id=_require_int(source, "HACKERSPACE_BOT_ADMIN_ID"),
+        events_lead_id=_require_int(source, "HACKERSPACE_EVENTS_LEAD_ID"),
+        resident_chat_id=_require_int(source, "HACKERSPACE_RESIDENT_CHAT_ID"),
+        recipient_refs=recipient_refs,
+        sqlite_path=_require(source, "HACKERSPACE_BUDGET_DB"),
+        api_key=_require(source, "OPENAI_API_KEY"),
+        model=_require(source, "HACKERSPACE_BUDGET_MODEL"),
+        tariffs_json=source.get("HACKERSPACE_BUDGET_TARIFFS", "[]"),
+    )

@@ -1,0 +1,51 @@
+import json
+from datetime import date
+from pathlib import Path
+from uuid import uuid4
+
+from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
+from hackerspace_backend.application.budget import Budget, BudgetRoles
+from hackerspace_backend.domain.budget_tariff import TariffVersion
+
+from hackerspace_agent.adapters.budget_openai import OpenAIBudget
+from hackerspace_agent.budget_loop import BudgetLoop
+from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
+from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
+from hackerspace_agent.infrastructure.config import BudgetConfig, ConfigurationError
+
+
+class UuidIdentifierGenerator:
+    def new_id(self) -> str:
+        return uuid4().hex
+
+
+def build_budget(config: BudgetConfig) -> TelegramBudget:
+    database = Path(config.sqlite_path)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    store = SqliteBudgetStore(database)
+    roles = BudgetRoles(config.accountant_id, config.administrator_id, config.events_lead_id)
+    try:
+        tariffs = tuple(
+            TariffVersion(
+                item["id"],
+                item["name"],
+                item["amount"],
+                date.fromisoformat(item["starts_on"]),
+                date.fromisoformat(item["ends_before"]) if item.get("ends_before") else None,
+            )
+            for item in json.loads(config.tariffs_json)
+        )
+        service = Budget(
+            store, UuidIdentifierGenerator(), store, roles, config.recipient_refs, tariffs
+        )
+    except (ValueError, TypeError, KeyError) as error:
+        raise ConfigurationError("Invalid HACKERSPACE_BUDGET_TARIFFS") from error
+    provider = OpenAIBudget(config.api_key, config.model)
+    return TelegramBudget(
+        service,
+        store,
+        BudgetLoop(provider, BUDGET_TOOLS),
+        provider,
+        config.resident_chat_id,
+        config.accountant_id,
+    )

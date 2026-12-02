@@ -2,13 +2,24 @@ import logging
 from typing import Any
 
 from telegram import Update
-from telegram.ext import Application, ApplicationBuilder, CommandHandler, ContextTypes
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
 
 from hackerspace_agent.adapters.telegram_bootstrap import BootstrapCommand, reply_for
-from hackerspace_agent.infrastructure.config import load_bot_config
+from hackerspace_agent.infrastructure.budget_runtime import build_budget
+from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
+from hackerspace_agent.infrastructure.config import load_bot_config, load_budget_config
 
 
-def build_application(token: str, test_chat_id: int) -> Application[Any, Any, Any, Any, Any, Any]:
+def build_application(
+    token: str, test_chat_id: int, budget: TelegramBudget | None = None
+) -> Application[Any, Any, Any, Any, Any, Any]:
     application = ApplicationBuilder().token(token).build()
 
     async def handle(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
@@ -24,11 +35,30 @@ def build_application(token: str, test_chat_id: int) -> Application[Any, Any, An
             await message.reply_text(reply)
 
     application.add_handler(CommandHandler(["start", "help"], handle))
+    if budget is not None:
+
+        async def handle_budget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            await budget.handle(update, context.bot)
+
+        async def accept_budget_notice(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+            await budget.accept_notice(update)
+
+        application.add_handler(CommandHandler("budget_accept", accept_budget_notice))
+        application.add_handler(
+            MessageHandler(
+                filters.ChatType.PRIVATE
+                & ~filters.COMMAND
+                & (filters.TEXT | filters.PHOTO | filters.Document.ALL),
+                handle_budget,
+            )
+        )
     return application
 
 
 def run() -> None:
     config = load_bot_config()
     logging.basicConfig(level=config.log_level)
-    application = build_application(config.telegram_bot_token, config.test_chat_id)
+    budget_config = load_budget_config()
+    budget = build_budget(budget_config) if budget_config is not None else None
+    application = build_application(config.telegram_bot_token, config.test_chat_id, budget)
     application.run_polling(allowed_updates=["message"])

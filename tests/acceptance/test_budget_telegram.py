@@ -1,0 +1,227 @@
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+from hackerspace_agent.budget_loop import BudgetLoop, Call, Json, Reply
+from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
+from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
+from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
+from hackerspace_backend.application.budget import Budget, BudgetRoles
+from telegram import Bot, Update
+
+from .test_budget_loop import ScriptedModel
+
+
+class TestIds:
+    def new_id(self) -> str:
+        return uuid4().hex
+
+
+class TestReceiptReader:
+    async def extract(self, content: bytes, media_type: str) -> dict[str, Json]:
+        return {}
+
+
+def private_update(
+    message_id: int, text: str, *, reply_to: int | None = None, actor: int = 201
+) -> MagicMock:
+    update = MagicMock(spec=Update)
+    message = update.message
+    message.chat.type = "private"
+    message.chat_id = actor
+    message.message_id = message_id
+    message.date = datetime(2026, 12, 2, tzinfo=UTC)
+    message.from_user.id = actor
+    message.from_user.is_bot = False
+    message.text = text
+    message.photo = ()
+    message.document = None
+    if reply_to is None:
+        message.reply_to_message = None
+    else:
+        message.reply_to_message.message_id = reply_to
+    message.reply_text = AsyncMock()
+    message.reply_text.return_value.chat_id = actor
+    message.reply_text.return_value.message_id = message_id + 100
+    return update
+
+
+class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_resumes_case_after_reopen_and_delivers_refusal(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            roles = BudgetRoles(accountant_id=202, administrator_id=203, events_lead_id=204)
+
+            def runtime(model: ScriptedModel) -> TelegramBudget:
+                store = SqliteBudgetStore(path)
+                return TelegramBudget(
+                    Budget(store, TestIds(), store, roles, frozenset({"space"})),
+                    store,
+                    BudgetLoop(model, BUDGET_TOOLS),
+                    TestReceiptReader(),
+                    -100123,
+                    roles.accountant_id,
+                )
+
+            first = runtime(
+                ScriptedModel(
+                    Call(
+                        "record_claim",
+                        {"amount": 60_000, "paid_on": "2026-12-02", "recipient": "space"},
+                        "claim",
+                    ),
+                    Reply("Как разнести платёж?"),
+                )
+            )
+            before_notice = private_update(1, "Перевёл 60 тысяч")
+            await first.handle(before_notice, bot)
+            self.assertIn("OpenAI", before_notice.message.reply_text.await_args.args[0])
+            bot.get_chat_member.assert_not_awaited()
+            await first.accept_notice(private_update(3, "/budget_accept"))
+            bot.send_message.return_value.chat_id = 202
+            bot.send_message.return_value.message_id = 301
+            await first.handle(private_update(1, "Перевёл 60 тысяч"), bot)
+            reopened = SqliteBudgetStore(path)
+            case_id = reopened.payment_for_message("telegram:201:101")
+            assert case_id is not None
+            bot.send_message.assert_awaited_once()
+            self.assertEqual(202, bot.send_message.await_args.args[0])
+            self.assertEqual(case_id, reopened.payment_for_message("telegram:202:301"))
+            bot.send_message.reset_mock()
+
+            model = ScriptedModel(
+                Call("confirm_receipt", {"amount": 60_000, "received_on": "2026-12-02"}, "confirm")
+            )
+            second = runtime(model)
+            await second.handle(private_update(2, "Подтверди", reply_to=101), bot)
+            await second.deliver_notifications(bot)
+            self.assertEqual(60_000, reopened.get(case_id).payment.plan_amount)
+            self.assertEqual(0, reopened.get(case_id).payment.cash_amount)
+            self.assertEqual(1, bot.send_message.await_count)
+            self.assertEqual(203, bot.send_message.await_args.args[0])
+            self.assertEqual((), reopened.notifications(pending_only=True))
+            bot.get_chat_member.assert_awaited_with(-100123, 201)
+
+            accountant = runtime(
+                ScriptedModel(
+                    Call("confirm_receipt", {"amount": 60_000, "received_on": "2026-12-02"}, "ok"),
+                    Reply("Поступление подтверждено."),
+                )
+            )
+            await accountant.accept_notice(private_update(4, "/budget_accept", actor=202))
+            await accountant.handle(private_update(5, "Получен", reply_to=301, actor=202), bot)
+            self.assertEqual(60_000, reopened.get(case_id).payment.cash_amount)
+
+    async def test_mixed_contribution_fixture_replays_through_transport(self) -> None:
+        import json
+        from datetime import date
+
+        from hackerspace_backend.application.budget_reports import project_incoming
+
+        fixture_path = Path(__file__).parents[1] / "fixtures/space-budget/mixed-contribution.json"
+        fixture = json.loads(fixture_path.read_text())
+        steps = fixture["steps"]
+        expected = fixture["evaluator_only"]
+        month = date(2026, 12, 1)
+        resident_id = fixture["roles"]["resident"]
+        accountant_id = fixture["roles"]["accountant"]
+        recipient = fixture["setup"]["space_recipient"]["value"]
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            store = SqliteBudgetStore(path)
+            roles = BudgetRoles(accountant_id, 203, 204)
+            bot = AsyncMock(spec=Bot)
+            membership = fixture["setup"]["membership"]
+            bot.get_chat_member.return_value.status = membership[str(resident_id)]
+            bot.send_message.return_value.chat_id = accountant_id
+            bot.send_message.return_value.message_id = 301
+            store.accept_provider_notice(resident_id)
+            store.accept_provider_notice(accountant_id)
+
+            def runtime(*actions: Call | Reply) -> TelegramBudget:
+                reopened = SqliteBudgetStore(path)
+                return TelegramBudget(
+                    Budget(reopened, TestIds(), reopened, roles, frozenset({recipient})),
+                    reopened,
+                    BudgetLoop(ScriptedModel(*actions), BUDGET_TOOLS),
+                    TestReceiptReader(),
+                    -100123,
+                    accountant_id,
+                )
+
+            first = runtime(
+                Call(
+                    "record_claim",
+                    {"amount": 60_000, "recipient": recipient, "paid_on": "2026-12-02"},
+                    "claim",
+                ),
+                Reply("40 000 ₸ — Резидент+, а оставшиеся 20 000 ₸ — донат или что-то ещё?"),
+            )
+            await first.handle(private_update(1, steps[0]["input"]["synthetic_receipt_text"]), bot)
+            (claimed,) = store.snapshot()
+            self.assertEqual(0, claimed.payment.cash_amount)
+            self.assertEqual((), claimed.payment.candidate)
+
+            contribution: dict[str, Json] = {
+                "amount": 40_000,
+                "purpose": "contribution",
+                "period": month.isoformat(),
+                "tariff_version_id": "resident-plus",
+                "resident_id": str(resident_id),
+            }
+            donation: dict[str, Json] = {"amount": 20_000, "purpose": "donation"}
+            resident = runtime(
+                Call("record_allocation", {"lines": [contribution, donation]}, "propose"),
+                Reply("Предложение записано. Ждём подтверждения бухгалтера."),
+            )
+            bot.send_message.return_value.message_id = 302
+            await resident.handle(private_update(2, steps[1]["input"]["text"]), bot)
+            (proposed,) = store.snapshot()
+            provisional = expected["resident_allocation_recorded"]
+            self.assertEqual(provisional["receipt_status"], proposed.payment.decision.status)
+            self.assertEqual(provisional["cash_delta_kzt"], proposed.payment.cash_amount)
+            self.assertEqual(provisional["agreed_rows"], len(proposed.payment.agreed))
+            self.assertEqual([40_000, 20_000], [line.amount for line in proposed.payment.candidate])
+            self.assertIsNone(proposed.payment.candidate[1].period)
+            self.assertEqual(proposed.payment.id, store.payment_for_message("telegram:202:302"))
+
+            accountant = runtime(
+                Call(
+                    "record_allocation",
+                    {"lines": [contribution, {**donation, "period": month.isoformat()}]},
+                    "agree",
+                ),
+                Call("confirm_receipt", {"amount": 60_000, "received_on": "2026-12-02"}, "confirm"),
+                Reply("Получено 60 000 ₸. Взнос 40 000 ₸ и донат 20 000 ₸ записаны за декабрь."),
+            )
+            await accountant.handle(
+                private_update(3, steps[2]["input"]["text"], actor=accountant_id, reply_to=302), bot
+            )
+            cases = store.snapshot()
+            report = project_incoming(
+                cases,
+                counterparties={proposed.payment.id: "@test-resident"},
+                period_labels={month: "22Декабрь"},
+            )
+            final = expected["final"]
+            self.assertEqual(final["receipt_count"], len(cases))
+            self.assertEqual(final["receipt_status"], cases[0].payment.decision.status)
+            self.assertEqual(final["cash_delta_kzt"], report.net_cash_movement)
+            self.assertEqual(
+                final["rows"],
+                [
+                    {
+                        "kind": row.purpose,
+                        "amount_kzt": row.amount,
+                        "target_period": row.target_month.strftime("%Y-%m"),
+                    }
+                    for row in report.factual_rows
+                ],
+            )
+            self.assertEqual((), store.notifications())

@@ -1,0 +1,268 @@
+from dataclasses import replace
+from datetime import date
+
+from hackerspace_backend.application.budget import (
+    Budget,
+    BudgetCase,
+    BudgetTurn,
+    InabilityReason,
+    ReceiptEvidence,
+)
+from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, ReceiptStatus
+from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLimit, RefundLine
+
+from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
+
+
+def _schema(properties: dict[str, Json], required: list[Json]) -> dict[str, Json]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+    }
+
+
+_TEXT: dict[str, Json] = {"type": "string"}
+_AMOUNT: dict[str, Json] = {"type": "integer", "minimum": 1}
+_LINE = _schema(
+    {
+        "purpose": {"type": "string", "enum": ["contribution", "donation"]},
+        "amount": _AMOUNT,
+        "period": _TEXT,
+        "resident_id": _TEXT,
+        "tariff_version_id": _TEXT,
+        "comment": _TEXT,
+    },
+    ["purpose", "amount"],
+)
+_SOURCE_FIELDS: dict[str, Json] = {
+    "payment_id": _TEXT,
+    "position": {"type": "integer", "minimum": 0},
+}
+_REFUND_LINE = _schema({**_SOURCE_FIELDS, "amount": _AMOUNT}, ["position", "amount"])
+BUDGET_TOOLS = (
+    Tool(
+        "record_claim",
+        "Record the reported transfer. Use ISO date and the receipt's actual recipient reference.",
+        _schema(
+            {"amount": _AMOUNT, "paid_on": _TEXT, "recipient": _TEXT, "transaction_ref": _TEXT},
+            ["amount", "paid_on"],
+        ),
+    ),
+    Tool(
+        "record_allocation",
+        "Record the proposed or agreed complete split. Periods are first-of-month ISO dates.",
+        _schema({"lines": {"type": "array", "items": _LINE}}, ["lines"]),
+    ),
+    Tool(
+        "confirm_receipt",
+        "Record the accountant's explicit confirmation of actual receipt with an ISO date.",
+        _schema({"amount": _AMOUNT, "received_on": _TEXT}, ["amount", "received_on"]),
+    ),
+    Tool("mark_not_received", "Record the accountant's explicit nonreceipt.", _schema({}, [])),
+    Tool(
+        "record_refund",
+        "Record only a refund the accountant says was actually paid. Return its reference.",
+        _schema(
+            {"amount": _AMOUNT, "paid_on": _TEXT, "recipient": _TEXT},
+            ["amount", "paid_on", "recipient"],
+        ),
+    ),
+    Tool(
+        "set_refund_limit",
+        "Set the accountant's total eligibility limit for an identified factual contribution.",
+        _schema(
+            {**_SOURCE_FIELDS, "amount": {"type": "integer", "minimum": 0}}, ["position", "amount"]
+        ),
+    ),
+    Tool(
+        "allocate_refund",
+        "Associate an actual refund with factual contribution rows. Use the refund reference "
+        "provided by the accountant or returned by record_refund in this turn.",
+        _schema(
+            {"refund_id": _TEXT, "lines": {"type": "array", "items": _REFUND_LINE}},
+            ["lines"],
+        ),
+    ),
+)
+
+
+def _text(data: dict[str, Json], key: str) -> str | None:
+    value = data.get(key)
+    if value is None or isinstance(value, str):
+        return value
+    raise ValueError(f"{key} must be text")
+
+
+def _required_text(data: dict[str, Json], key: str) -> str:
+    value = _text(data, key)
+    if not value:
+        raise ValueError(f"{key} is required")
+    return value
+
+
+def _integer(data: dict[str, Json], key: str, *, minimum: int) -> int:
+    value = data.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError(f"{key} must be an integer of at least {minimum}")
+    return value
+
+
+def _amount(data: dict[str, Json]) -> int:
+    return _integer(data, "amount", minimum=1)
+
+
+def _rows(data: dict[str, Json]) -> tuple[dict[str, Json], ...]:
+    rows = data.get("lines")
+    if not isinstance(rows, list):
+        raise ValueError("allocation lines are required")
+    objects = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("invalid allocation line")
+        objects.append(row)
+    return tuple(objects)
+
+
+def _allocation(data: dict[str, Json]) -> tuple[AllocationLine, ...]:
+    lines = []
+    for row in _rows(data):
+        period = _text(row, "period")
+        lines.append(
+            AllocationLine(
+                Purpose(_required_text(row, "purpose")),
+                _amount(row),
+                date.fromisoformat(period) if period else None,
+                _text(row, "resident_id"),
+                _text(row, "tariff_version_id"),
+                _text(row, "comment") or "",
+            )
+        )
+    return tuple(lines)
+
+
+def _view(case: BudgetCase) -> dict[str, Json]:
+    payment = case.payment
+    lines = payment.candidate or payment.agreed
+    return {
+        "case_id": payment.id,
+        "status": payment.decision.status,
+        "claimed_amount": payment.claimed_amount,
+        "confirmed_amount": payment.cash_amount,
+        "allocation_state": "proposed" if payment.candidate else "agreed" if lines else "missing",
+        "lines": [
+            {
+                "position": position,
+                "purpose": line.purpose,
+                "amount": line.amount,
+                "period": line.period.isoformat() if line.period is not None else None,
+                "resident_id": line.resident_id,
+                "tariff_version_id": line.tariff_version_id,
+                "comment": line.comment,
+            }
+            for position, line in enumerate(lines)
+        ],
+    }
+
+
+class BudgetBridge:
+    """Compose the assistant's tools with backend use cases in the local runtime."""
+
+    def __init__(self, budget: Budget, turn: BudgetTurn) -> None:
+        self._budget = budget
+        self._turn = turn
+        self._refund_id: str | None = None
+
+    @property
+    def payment_id(self) -> str | None:
+        return self._turn.payment_id
+
+    async def read_context(self) -> dict[str, Json]:
+        context: dict[str, Json] = {"roles": list(self._budget.capabilities(self._turn))}
+        context["tariffs"] = [
+            {"id": tariff.id, "name": tariff.name, "amount": tariff.amount}
+            for tariff in self._budget.tariff_options(self._turn)
+        ]
+        context["contributions_by_month"] = {
+            period.strftime("%Y-%m"): amount
+            for period, amount in self._budget.contribution_history(self._turn).items()
+        }
+        if self._turn.local_date is not None:
+            context["today"] = self._turn.local_date.isoformat()
+        if self.payment_id is not None:
+            context["payment"] = _view(self._budget.read_case(self._turn))
+        return context
+
+    async def execute(self, call: Call) -> ToolResult:
+        data = call.arguments
+        try:
+            match call.name:
+                case "record_claim":
+                    case = self._budget.record_assertion(
+                        self._turn,
+                        ReceiptEvidence(
+                            _amount(data),
+                            date.fromisoformat(_required_text(data, "paid_on")),
+                            _text(data, "recipient"),
+                            _text(data, "transaction_ref"),
+                        ),
+                    )
+                    self._turn = replace(self._turn, payment_id=case.payment.id)
+                case "record_allocation":
+                    case = self._budget.record_allocation(self._turn, _allocation(data))
+                case "confirm_receipt":
+                    case = self._budget.record_receipt_decision(
+                        self._turn,
+                        ReceiptStatus.CONFIRMED,
+                        received_amount=_amount(data),
+                        received_on=date.fromisoformat(_required_text(data, "received_on")),
+                    )
+                case "mark_not_received":
+                    case = self._budget.record_receipt_decision(
+                        self._turn, ReceiptStatus.NOT_RECEIVED
+                    )
+                case "record_refund":
+                    refund = self._budget.record_refund(
+                        self._turn,
+                        amount=_amount(data),
+                        paid_on=date.fromisoformat(_required_text(data, "paid_on")),
+                        recipient=_required_text(data, "recipient"),
+                    )
+                    self._refund_id = refund.id
+                    return ToolResult(
+                        Outcome.OK, {"refund_id": refund.id, "actual_refund": refund.amount}
+                    )
+                case "set_refund_limit":
+                    source = self._contribution_source(data)
+                    amount = _integer(data, "amount", minimum=0)
+                    self._budget.set_refund_limit(
+                        self._turn, RefundLimit(source, amount, self._turn.source_ref)
+                    )
+                    return ToolResult(Outcome.OK, {"refund_limit": amount})
+                case "allocate_refund":
+                    refund_id = _text(data, "refund_id") or self._refund_id
+                    if not refund_id:
+                        raise ValueError("identify the actual refund before allocating it")
+                    refund_lines = tuple(
+                        RefundLine(self._contribution_source(row), _amount(row))
+                        for row in _rows(data)
+                    )
+                    self._budget.allocate_refund(self._turn, refund_id, refund_lines)
+                    return ToolResult(Outcome.OK, {"refund_id": refund_id, "allocated": True})
+                case _:
+                    return ToolResult(Outcome.UNSUPPORTED, {})
+        except PermissionError:
+            return ToolResult(Outcome.FORBIDDEN, {})
+        except (ValueError, KeyError) as error:
+            return ToolResult(Outcome.CLARIFY, {"detail": str(error)})
+        return ToolResult(Outcome.OK, _view(case))
+
+    def _contribution_source(self, data: dict[str, Json]) -> ContributionSource:
+        payment_id = _text(data, "payment_id") or self.payment_id
+        if not payment_id:
+            raise ValueError("identify the source payment")
+        return ContributionSource(payment_id, _integer(data, "position", minimum=0))
+
+    async def report_inability(self, reason: Outcome) -> None:
+        self._budget.report_inability(self._turn, InabilityReason(reason.value))

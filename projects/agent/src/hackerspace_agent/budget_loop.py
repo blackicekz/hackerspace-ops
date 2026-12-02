@@ -1,0 +1,131 @@
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Protocol
+
+type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    parameters: dict[str, Json]
+
+
+@dataclass(frozen=True)
+class Request:
+    text: str
+    receipt: dict[str, Json] | None = None
+
+
+@dataclass(frozen=True)
+class Call:
+    name: str
+    arguments: dict[str, Json]
+    provider_id: str
+
+
+class Outcome(StrEnum):
+    OK = "ok"
+    CLARIFY = "clarify"
+    WAIT = "wait"
+    FORBIDDEN = "forbidden"
+    UNSUPPORTED = "unsupported"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    outcome: Outcome
+    data: dict[str, Json]
+
+
+@dataclass(frozen=True)
+class Exchange:
+    call: Call
+    result: ToolResult
+
+
+@dataclass(frozen=True)
+class Reply:
+    text: str
+
+
+@dataclass(frozen=True)
+class Unsupported:
+    """The model could not map the request to any supported operation."""
+
+
+class ModelUnavailable(RuntimeError):
+    pass
+
+
+class BudgetModel(Protocol):
+    async def next_action(
+        self,
+        request: Request,
+        context: dict[str, Json],
+        tools: tuple[Tool, ...],
+        exchanges: tuple[Exchange, ...],
+    ) -> Call | Reply | Unsupported: ...
+
+
+class BoundBackend(Protocol):
+    """The transport binds actor, source and case before exposing this interface."""
+
+    async def read_context(self) -> dict[str, Json]: ...
+
+    async def execute(self, call: Call) -> ToolResult: ...
+
+    async def report_inability(self, reason: Outcome) -> None: ...
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    reply: str
+    exchanges: tuple[Exchange, ...]
+    inability: Outcome | None = None
+
+
+_TERMINAL_OUTCOMES = frozenset({Outcome.FORBIDDEN, Outcome.UNSUPPORTED, Outcome.FAILED})
+_FAILURE_REPLIES = {
+    Outcome.FORBIDDEN: "Эта операция недоступна для вашей роли.",
+    Outcome.UNSUPPORTED: "Я пока не умею выполнять такой запрос.",
+    Outcome.FAILED: "Не удалось завершить запрос.",
+}
+
+
+class BudgetLoop:
+    def __init__(self, model: BudgetModel, tools: tuple[Tool, ...], *, max_steps: int = 8) -> None:
+        if max_steps <= 0:
+            raise ValueError("max_steps must be positive")
+        self._model = model
+        self._tools = tools
+        self._tool_names = frozenset(tool.name for tool in tools)
+        self._max_steps = max_steps
+
+    async def run(self, request: Request, backend: BoundBackend) -> TurnResult:
+        exchanges: list[Exchange] = []
+        reason = Outcome.FAILED
+        try:
+            context = await backend.read_context()
+            for _ in range(self._max_steps):
+                action = await self._model.next_action(
+                    request, context, self._tools, tuple(exchanges)
+                )
+                if isinstance(action, Reply):
+                    return TurnResult(action.text, tuple(exchanges))
+                if isinstance(action, Unsupported) or action.name not in self._tool_names:
+                    reason = Outcome.UNSUPPORTED
+                    break
+                result = await backend.execute(action)
+                exchanges.append(Exchange(action, result))
+                if result.outcome in _TERMINAL_OUTCOMES:
+                    reason = result.outcome
+                    break
+        except PermissionError:
+            reason = Outcome.FORBIDDEN
+        except ModelUnavailable:
+            reason = Outcome.FAILED
+        await backend.report_inability(reason)
+        return TurnResult(_FAILURE_REPLIES[reason], tuple(exchanges), reason)

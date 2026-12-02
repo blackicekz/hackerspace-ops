@@ -13,3 +13,8 @@ services:
       target: runtime
     env_file: .env
     restart: unless-stopped
+    volumes:
+      - budget-data:/var/lib/hackerspace
+
+volumes:
+  budget-data:

@@ -103,3 +103,38 @@ resident, transport, tool, assistant, and coding agent are defined in the
    lasting tradeoff.
 
 The full procedure is [`docs/workflows/implement-feature.md`](docs/workflows/implement-feature.md).
+
+### Space budget bot
+
+Set `HACKERSPACE_BUDGET_ENABLED=1` to enable the budget handler. Configure the
+Telegram user IDs for the accountant, bot administrator and events lead. Set
+`HACKERSPACE_RESIDENT_CHAT_ID` to the membership chat and make the bot an
+administrator of that chat for membership lookups. Set
+`HACKERSPACE_BUDGET_RECIPIENTS` to the comma-separated references that identify
+the space as the recipient on supported receipts.
+
+Set `OPENAI_API_KEY` and `HACKERSPACE_BUDGET_MODEL` to use a model that supports
+tool calls, image input and PDF input. In private chat the bot explains how it
+processes payment messages and attachments. Participants can activate that
+workflow with `/budget_accept`. The accountant and administrator need to start
+a private chat with the bot to receive payment cards and alerts. The accountant
+can reply to a payment card to confirm receipt or mark the payment as missing.
+
+Keep `HACKERSPACE_BUDGET_DB` on durable storage. Compose mounts a named volume
+at `/var/lib/hackerspace` for the path shown in `.env.example`.
+
+To publish a factual snapshot, create a dedicated projection tab in a test
+spreadsheet. The exporter replaces the values in columns A through I on that
+tab. Use a tab reserved for generated rows. Keep the catalog outside the repo.
+It is a JSON object with `counterparties` keyed by payment case ID and
+`period_labels` keyed by first-of-month ISO dates. Each value is the display
+label agreed with the accountant. Run with a Sheets OAuth access token in
+`GOOGLE_SHEETS_ACCESS_TOKEN` and numeric tab ID as the last argument.
+
+```sh
+python -m hackerspace_backend.infrastructure.budget_export \
+  /var/lib/hackerspace/budget.sqlite /run/budget-catalog.json SPREADSHEET_ID TAB_ID
+```
+
+This exports the current incoming journal and linked refund reversals. Keep
+historical and manual rows on separate tabs.
