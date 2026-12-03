@@ -44,3 +44,15 @@ exercise a resident attempting to confirm a claimed receipt. The backend refuses
 leaves the payment and cash unchanged, and produces one administrator notification
 with the original source or case reference and the reason. Normal clarification
 and waiting for the accountant produce no notification.
+
+## Batch receipt confirmation
+
+The accountant can confirm multiple receipts in one message. The agent resolves
+the intended set against pending cases. An unqualified “всё подтверждаю” refers
+to the pending set read for that request. When several sets match the description,
+the agent asks which payments are intended.
+
+The backend accepts concrete payment IDs, applies the accountant's decision
+per payment, and reports each result. It uses the recorded amount and date for
+items confirmed as reported. Confirmation affects cash once per receipt.
+Allocation agreement remains a separate operation.

@@ -126,6 +126,21 @@ BUDGET_TOOLS = (
         "Record the accountant's explicit confirmation of actual receipt with an ISO date.",
         _schema({"amount": _AMOUNT, "received_on": _TEXT}, ["amount", "received_on"]),
     ),
+    Tool(
+        "list_pending_receipts",
+        "List all payments awaiting the accountant, with case IDs, payers, amounts and dates.",
+        _schema({}, []),
+    ),
+    Tool(
+        "confirm_receipts",
+        "Confirm a selected batch of payments at the reported amounts and dates. "
+        "Use only case IDs from the backend or supplied explicitly by the accountant. "
+        "This confirms receipt; it does not agree allocation.",
+        _schema(
+            {"payment_ids": {"type": "array", "minItems": 1, "items": _TEXT}},
+            ["payment_ids"],
+        ),
+    ),
     Tool("mark_not_received", "Record the accountant's explicit nonreceipt.", _schema({}, [])),
     Tool(
         "record_refund",
@@ -386,6 +401,44 @@ class BudgetBridge:
                         ReceiptStatus.CONFIRMED,
                         received_amount=_amount(data),
                         received_on=date.fromisoformat(_required_text(data, "received_on")),
+                    )
+                case "list_pending_receipts":
+                    pending = self._budget.pending_receipts(self._turn)
+                    return ToolResult(
+                        Outcome.OK,
+                        {
+                            "pending": [
+                                {
+                                    "case_id": item.payment.id,
+                                    "amount": item.payment.claimed_amount,
+                                    "reported_date": item.evidence.paid_on.isoformat(),
+                                    "payer": item.evidence.payer_label or item.submitter_label,
+                                    "submitted_by": item.submitted_by,
+                                }
+                                for item in pending
+                            ]
+                        },
+                    )
+                case "confirm_receipts":
+                    ids = data.get("payment_ids")
+                    if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+                        raise ValueError("provide the selected payment IDs")
+                    results = self._budget.confirm_receipts(
+                        self._turn, tuple(item for item in ids if isinstance(item, str))
+                    )
+                    return ToolResult(
+                        Outcome.OK,
+                        {
+                            "results": [
+                                {
+                                    "case_id": item.payment_id,
+                                    "status": item.status,
+                                    "cash_kzt": item.cash_kzt,
+                                    "has_factual_rows": item.has_factual_rows,
+                                }
+                                for item in results
+                            ]
+                        },
                     )
                 case "mark_not_received":
                     case = self._budget.record_receipt_decision(

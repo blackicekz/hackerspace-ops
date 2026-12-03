@@ -141,3 +141,45 @@ class BudgetCliTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(confirmed.evidence.cash_handover)
             self.assertEqual(0, confirmed.payment.plan_amount)
             self.assertEqual(1, len(confirmed.payment.factual_lines))
+
+    async def test_accountant_confirms_selected_batch_without_an_extra_approval(self) -> None:
+        roles = BudgetRoles(502, 503, 504)
+        today = date(2026, 12, 3)
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "batch.sqlite")
+            service = Budget(store, UuidIdentifierGenerator(), store, roles, frozenset())
+            planned = tuple(
+                service.record_cash_claim(
+                    BudgetTurn(601 + index, f"cash-{index}", True, local_date=today),
+                    amount=10_000 + index,
+                ).payment.id
+                for index in range(5)
+            )
+            accountant = BudgetTurn(502, "batch")
+            selection = service.pending_receipts(accountant)
+            self.assertEqual(set(planned), {case.payment.id for case in selection})
+            late = service.record_cash_claim(
+                BudgetTurn(700, "later", True, local_date=today), amount=99_000
+            ).payment.id
+            tools = (
+                Call("list_pending_receipts", {}, "list"),
+                Call("confirm_receipts", {"payment_ids": [*planned, planned[0]]}, "confirm"),
+                Reply("Подтверждены пять поступлений."),
+            )
+            output = await run_turn(
+                service,
+                BudgetLoop(ScriptedModel(*tools), BUDGET_TOOLS),
+                FixtureReceipt(),
+                accountant,
+                "Подтверждаю все пять платежей из списка",
+                None,
+            )
+            self.assertIsNone(output["inability"])
+            self.assertEqual(50_010, sum(store.get(item).payment.cash_amount for item in planned))
+            self.assertEqual(99_000, store.get(late).payment.plan_amount)
+            again = service.confirm_receipts(BudgetTurn(502, "again"), planned)
+            self.assertEqual({"already_confirmed"}, {item.status for item in again})
+            self.assertTrue(all(len(store.get(item).payment.decisions) == 2 for item in planned))
+            with self.assertRaises(PermissionError):
+                service.confirm_receipts(BudgetTurn(601, "not-accountant", True), (late,))
+            self.assertEqual(0, store.get(late).payment.cash_amount)

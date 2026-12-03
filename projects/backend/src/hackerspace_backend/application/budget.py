@@ -103,10 +103,18 @@ class AllocationEditSource:
     reason: str | None = None
 
 
+@dataclass(frozen=True)
+class BatchReceiptResult:
+    payment_id: str
+    status: str
+    cash_kzt: int = 0
+    has_factual_rows: bool = False
+
+
 class BudgetRepository(Protocol):
     def resident_by_username(self, username: str) -> int | None: ...
 
-    def recent_claims(self) -> tuple[BudgetCase, ...]: ...
+    def recent_claims(self, limit: int | None = 10) -> tuple[BudgetCase, ...]: ...
 
     def contribution_history(self, resident_id: str) -> dict[date, int]: ...
 
@@ -329,6 +337,51 @@ class Budget:
     def accountant_cases(self, turn: BudgetTurn) -> tuple[BudgetCase, ...]:
         self._require_accountant(turn)
         return self._repository.recent_claims()
+
+    def pending_receipts(self, turn: BudgetTurn) -> tuple[BudgetCase, ...]:
+        self._require_accountant(turn)
+        return self._repository.recent_claims(limit=None)
+
+    def confirm_receipts(
+        self, turn: BudgetTurn, payment_ids: tuple[str, ...]
+    ) -> tuple[BatchReceiptResult, ...]:
+        self._require_accountant(turn)
+        if not payment_ids or any(not payment_id for payment_id in payment_ids):
+            raise ValueError("select the payments to confirm")
+        results = []
+        for payment_id in dict.fromkeys(payment_ids):
+            try:
+                initial = self._repository.get(payment_id)
+            except KeyError:
+                results.append(BatchReceiptResult(payment_id, "not_found"))
+                continue
+
+            def change(case: BudgetCase) -> BudgetCase:
+                payment = case.payment
+                if payment.decision.status is not ReceiptStatus.CLAIMED:
+                    return case
+                decision = ReceiptDecision(
+                    ReceiptStatus.CONFIRMED,
+                    turn.source_ref,
+                    turn.actor_id,
+                    payment.claimed_amount,
+                    case.evidence.paid_on,
+                )
+                return replace(case, payment=payment.decide(decision))
+
+            updated = self._repository.update(initial.payment.id, change).payment
+            status = updated.decision.status.value
+            if (
+                updated.decision.status is ReceiptStatus.CONFIRMED
+                and updated.decision.source_ref != turn.source_ref
+            ):
+                status = "already_confirmed"
+            results.append(
+                BatchReceiptResult(
+                    payment_id, status, updated.cash_amount, bool(updated.factual_lines)
+                )
+            )
+        return tuple(results)
 
     def select_accountant_case(self, turn: BudgetTurn, payment_id: str) -> BudgetCase:
         self._require_accountant(turn)

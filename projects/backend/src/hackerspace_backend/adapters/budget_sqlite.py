@@ -377,14 +377,15 @@ class SqliteBudgetStore:
             ).fetchone()
             return int(row[0]) if row is not None else None
 
-    def recent_claims(self) -> tuple[BudgetCase, ...]:
+    def recent_claims(self, limit: int | None = 10) -> tuple[BudgetCase, ...]:
         with self._connection() as connection:
             rows = connection.execute(
                 "SELECT payment.id FROM budget_case AS payment "
                 "WHERE 'claimed' = ("
                 "SELECT decision.status FROM budget_receipt_decision AS decision "
                 "WHERE decision.case_id = payment.id ORDER BY decision.position DESC LIMIT 1"
-                ") ORDER BY payment.rowid DESC LIMIT 10"
+                ") ORDER BY payment.rowid DESC LIMIT ?",
+                (limit if limit is not None else -1,),
             )
             return tuple(self._read(connection, payment_id) for (payment_id,) in rows)
 
