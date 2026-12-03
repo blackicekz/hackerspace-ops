@@ -1,6 +1,7 @@
 import asyncio
 import unittest
 from datetime import UTC, date, datetime
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, MagicMock
@@ -19,6 +20,7 @@ from hackerspace_backend.application.budget_journal import (
     JournalView,
 )
 from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose
+from PIL import Image
 from telegram import Bot, Message, Update
 from telegram.constants import ChatAction
 from telegram.error import TelegramError
@@ -498,8 +500,8 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             bot.get_file.return_value.download_as_bytearray.return_value = bytearray(
                 b"%PDF-synthetic"
             )
-            bot.send_message.return_value.chat_id = roles.accountant_id
-            bot.send_message.return_value.message_id = 301
+            bot.send_document.return_value.chat_id = roles.accountant_id
+            bot.send_document.return_value.message_id = 301
 
             def runtime(*actions: Call | Reply) -> TelegramBudget:
                 store = SqliteBudgetStore(path)
@@ -529,7 +531,11 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(40_000, before.payment.plan_amount)
             self.assertEqual(0, before.payment.cash_amount)
             self.assertEqual("synthetic-pdf-ref", before.evidence.transaction_ref)
-            bot.get_file.assert_awaited_once_with("synthetic-telegram-file")
+            bot.get_file.assert_awaited_with("synthetic-telegram-file")
+            bot.send_document.assert_awaited_once()
+            self.assertEqual("synthetic-telegram-file", bot.send_document.await_args.args[1])
+            self.assertIn("40000 ₸", bot.send_document.await_args.kwargs["caption"])
+            bot.send_message.assert_not_called()
 
             accountant = runtime(
                 Call("mark_not_received", {}, "reject"),
@@ -591,6 +597,113 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(203, bot.send_message.await_args.args[0])
             self.assertEqual((), reopened.notifications(pending_only=True))
 
+    async def test_pdf_receipt_is_one_photo_card_with_caption_and_buttons(self) -> None:
+        class ReceiptReader:
+            async def extract(self, content: bytes, media_type: str) -> dict[str, Json]:
+                return {
+                    "amount": "40000",
+                    "date": "2026-12-02",
+                    "currency": "KZT",
+                    "recipient": "space",
+                    "sender": "Имя В Чеке",
+                }
+
+        pdf = BytesIO()
+        with (
+            Image.new("RGB", (120, 80), "white") as first,
+            Image.new("RGB", (120, 80), "gray") as second,
+        ):
+            first.save(pdf, format="PDF", save_all=True, append_images=[second])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            roles = BudgetRoles(202, 203, 204)
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            bot.get_file.return_value.download_as_bytearray = AsyncMock(
+                return_value=bytearray(pdf.getvalue())
+            )
+            bot.send_photo.return_value.chat_id = roles.accountant_id
+            bot.send_photo.return_value.message_id = 301
+
+            def runtime(*actions: Call | Reply) -> TelegramBudget:
+                store = SqliteBudgetStore(path)
+                store.accept_provider_notice(201)
+                return TelegramBudget(
+                    Budget(store, TestIds(), store, roles, frozenset({"space"})),
+                    store,
+                    BudgetLoop(ScriptedModel(*actions), BUDGET_TOOLS),
+                    ReceiptReader(),
+                    -100123,
+                    roles.accountant_id,
+                )
+
+            incoming = private_update(2, "")
+            incoming.message.document = MagicMock(
+                mime_type="application/pdf", file_id="receipt-pdf"
+            )
+            await runtime(Call("record_claim", {}, "claim"), Reply("Чек принят.")).handle(
+                incoming, bot
+            )
+            bot.send_photo.assert_awaited_once()
+            self.assertIsNone(bot.send_photo.await_args.kwargs["reply_markup"])
+
+            bot.send_photo.reset_mock()
+            bot.send_photo.return_value.message_id = 302
+            with_allocation = runtime(
+                Call(
+                    "record_allocation",
+                    {
+                        "lines": [
+                            {"purpose": "contribution", "amount": 40000, "period": "2026-12-01"}
+                        ]
+                    },
+                    "plan",
+                ),
+                Reply("Взнос за декабрь."),
+            )
+            await with_allocation.handle(private_update(3, "За декабрь", reply_to=102), bot)
+            bot.send_photo.assert_awaited_once()
+            photo = bot.send_photo.await_args
+            self.assertEqual(roles.accountant_id, photo.args[0])
+            with Image.open(BytesIO(photo.args[1].input_file_content)) as image:
+                self.assertEqual("PNG", image.format)
+                self.assertGreater(image.height, image.width)
+                self.assertNotEqual(image.getpixel((0, 0)), image.getpixel((0, image.height - 1)))
+            caption = photo.kwargs["caption"]
+            profile = photo.kwargs["caption_entities"]
+            self.assertIn("Прислал в Telegram: @test201", caption)
+            self.assertIn("Отправитель по чеку: Имя В Чеке", caption)
+            self.assertIn("Взнос: 40000 ₸ · 12.2026", caption)
+            store = SqliteBudgetStore(path)
+            (case,) = store.snapshot()
+            self.assertNotIn(case.payment.id, caption)
+            self.assertEqual(case.payment.id, store.payment_for_message("telegram:202:302"))
+            bot.send_message.assert_not_called()
+            bot.copy_message.assert_not_called()
+
+            decision = MagicMock(spec=Update)
+            query = decision.callback_query
+            query.message = MagicMock(spec=Message)
+            query.message.chat_id = roles.accountant_id
+            query.message.message_id = 302
+            query.message.caption = caption
+            query.message.caption_entities = tuple(profile)
+            query.data = photo.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+            query.id = "synthetic-yes"
+            query.from_user.id = roles.accountant_id
+            query.answer = AsyncMock()
+            query.edit_message_caption = AsyncMock()
+            query.edit_message_text = AsyncMock()
+            await with_allocation.handle_decision_button(decision, bot)
+            query.edit_message_caption.assert_awaited_once()
+            self.assertIn(
+                "Результат: Факт", query.edit_message_caption.await_args.kwargs["caption"]
+            )
+            self.assertEqual(
+                tuple(profile), query.edit_message_caption.await_args.kwargs["caption_entities"]
+            )
+            query.edit_message_text.assert_not_called()
+
     async def test_plan_card_buttons_use_accountant_and_bound_payment(self) -> None:
         for answer in ("yes", "no"):
             with self.subTest(answer=answer), TemporaryDirectory() as directory:
@@ -636,8 +749,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(("Да", "Нет"), (yes.text, no.text))
                 await runtime._send_accountant_card(bot, "telegram:201:4", case.payment.id)
                 bot.send_message.assert_awaited_once()
-                bot.copy_message.assert_awaited_once()
-                self.assertEqual(2, bot.copy_message.await_args.kwargs["message_id"])
+                bot.copy_message.assert_not_called()
 
                 update = MagicMock(spec=Update)
                 query = update.callback_query
@@ -645,6 +757,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 query.message.chat_id = 202
                 query.message.message_id = 301
                 query.message.text = card.args[1]
+                query.message.caption = None
                 query.message.entities = (profile,)
                 query.id = "button"
                 query.data = yes.callback_data if answer == "yes" else no.callback_data

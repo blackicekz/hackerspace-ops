@@ -150,6 +150,11 @@ CREATE TABLE IF NOT EXISTS budget_message_binding (
     message_ref TEXT PRIMARY KEY,
     case_id TEXT NOT NULL REFERENCES budget_case(id)
 );
+CREATE TABLE IF NOT EXISTS budget_receipt_media (
+    case_id TEXT PRIMARY KEY REFERENCES budget_case(id),
+    file_id TEXT NOT NULL,
+    media_type TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS budget_expense (
     id TEXT PRIMARY KEY,
     source_ref TEXT NOT NULL UNIQUE,
@@ -799,6 +804,21 @@ class SqliteBudgetStore:
                 "ON CONFLICT (message_ref) DO NOTHING",
                 (message_ref, payment_id),
             )
+
+    def bind_receipt_media(self, payment_id: str, file_id: str, media_type: str) -> None:
+        with self._connection(write=True) as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_receipt_media VALUES (?, ?, ?)",
+                (payment_id, file_id, media_type),
+            )
+
+    def receipt_media_for_payment(self, payment_id: str) -> tuple[str, str] | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT file_id, media_type FROM budget_receipt_media WHERE case_id = ?",
+                (payment_id,),
+            ).fetchone()
+            return (str(row[0]), str(row[1])) if row is not None else None
 
     def unambiguous_claim_for_actor(self, actor_id: int) -> str | None:
         with self._connection() as connection:

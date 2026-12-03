@@ -15,6 +15,7 @@ from hackerspace_agent.adapters.budget_openai import (
     _object,
     _text,
 )
+from hackerspace_agent.adapters.receipt_images import render_pdf_pages
 from hackerspace_agent.budget_loop import (
     Call,
     Exchange,
@@ -152,15 +153,7 @@ class CodexBudget:
             source.write_bytes(content)
             images: tuple[Path, ...] = (source,)
             if media_type == "application/pdf":
-                subprocess.run(
-                    ["pdftoppm", "-r", "150", "-png", str(source), str(directory / "page")],
-                    check=True,
-                    capture_output=True,
-                    timeout=30,
-                )
-                images = tuple(sorted(directory.glob("page-*.png")))
-                if not images:
-                    raise ValueError("receipt contains no pages")
+                images = render_pdf_pages(source, directory)
             return self._structured(
                 "Read only the attached receipt. Use null for unreadable or ambiguous facts. "
                 "Dates use YYYY-MM-DD, currency uses ISO 4217, and amount uses whole digits. "

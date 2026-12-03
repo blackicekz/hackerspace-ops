@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from hashlib import sha256
 from re import IGNORECASE, escape, sub
+from subprocess import SubprocessError
 from time import monotonic
 from typing import Protocol
 from zoneinfo import ZoneInfo
@@ -18,12 +19,12 @@ from telegram import (
     InputFile,
     Message,
     MessageEntity,
-    ReplyParameters,
     Update,
 )
 from telegram.constants import ChatAction
-from telegram.error import TelegramError
+from telegram.error import BadRequest, TelegramError
 
+from hackerspace_agent.adapters.receipt_images import receipt_photo
 from hackerspace_agent.budget_loop import BudgetLoop, ChatMessage, Exchange, Json, Outcome, Request
 from hackerspace_agent.budget_trace import correlate, trace
 from hackerspace_agent.infrastructure.budget_analytics import BudgetAnalytics
@@ -314,10 +315,10 @@ class TelegramBudget:
 
         async with _typing(bot, message.chat_id):
             try:
-                receipt, fingerprint = await self._extract(message, bot)
+                receipt, fingerprint, receipt_media = await self._extract(message, bot)
             except TelegramError as error:
                 trace("telegram.receipt_download_error", level=logging.WARNING, error=error)
-                receipt, fingerprint = {"status": "unavailable"}, None
+                receipt, fingerprint, receipt_media = {"status": "unavailable"}, None, None
             analytics = self._analytics.new_turn() if self._analytics else None
             bridge = BudgetBridge(
                 self._budget,
@@ -340,6 +341,11 @@ class TelegramBudget:
             result = await self._loop.run(Request(text, receipt, history), bridge)
         if bridge.payment_id is not None:
             self._store.bind_message(source, bridge.payment_id)
+            if receipt_media is not None and any(
+                exchange.call.name == "record_claim" and exchange.result.outcome is Outcome.OK
+                for exchange in result.exchanges
+            ):
+                self._store.bind_receipt_media(bridge.payment_id, *receipt_media)
             trace("telegram.payment_bound", payment=bridge.payment_id)
         await self.deliver_notifications(bot)
         contribution_month = _contribution_month(result.exchanges)
@@ -427,16 +433,16 @@ class TelegramBudget:
             length=len(submitter.encode("utf-16-le")) // 2,
             url=f"tg://user?id={case.submitted_by}",
         )
+        body = (
+            f"{intro}{submitter}\n"
+            f"Отправитель по чеку: {payer}\n"
+            f"{summary}\n"
+            "«Да» подтверждает сумму, дату и разнесение, если оно указано. "
+            "Если данные отличаются, ответьте на карточку."
+        )
         try:
-            card = await bot.send_message(
-                self._accountant_id,
-                f"{intro}{submitter}\n"
-                f"Отправитель по чеку: {payer}\n"
-                f"Платёж {payment.id}.\n{summary}\n"
-                "«Да» подтверждает сумму и дату, а также полное разнесение, если оно указано. "
-                "Если данные отличаются, ответьте на карточку сообщением.",
-                reply_markup=keyboard,
-                entities=[submitter_link],
+            card = await self._deliver_accountant_card(
+                bot, payment_id, body, submitter_link, keyboard
             )
         except TelegramError as error:
             trace(
@@ -451,23 +457,49 @@ class TelegramBudget:
         )
         trace("telegram.accountant_card_delivered", payment=payment_id)
 
-        if keyboard is not None:
-            origin = payment.decisions[0].source_ref.split(":")
-            if len(origin) == 3 and origin[0] == "telegram":
-                try:
-                    await bot.copy_message(
-                        chat_id=self._accountant_id,
-                        from_chat_id=int(origin[1]),
-                        message_id=int(origin[2]),
-                        reply_parameters=ReplyParameters(message_id=card.message_id),
-                    )
-                except (TelegramError, ValueError) as error:
-                    trace(
-                        "telegram.accountant_copy_error",
-                        level=logging.WARNING,
-                        payment=payment_id,
-                        error=error,
-                    )
+    async def _deliver_accountant_card(
+        self,
+        bot: Bot,
+        payment_id: str,
+        body: str,
+        profile: MessageEntity,
+        keyboard: InlineKeyboardMarkup | None,
+    ) -> Message:
+        media = self._store.receipt_media_for_payment(payment_id)
+        # Reserve space for the result appended when the accountant decides.
+        if media is not None and len(body.encode("utf-16-le")) <= 1900:
+            file_id, media_type = media
+            try:
+                attachment = await bot.get_file(file_id)
+                content = await attachment.download_as_bytearray()
+                png = await asyncio.to_thread(receipt_photo, bytes(content), media_type)
+                return await bot.send_photo(
+                    self._accountant_id,
+                    InputFile(png, filename="receipt.png"),
+                    caption=body,
+                    caption_entities=[profile],
+                    reply_markup=keyboard,
+                )
+            except (OSError, ValueError, SubprocessError, BadRequest) as error:
+                trace("telegram.accountant_photo_error", level=logging.WARNING, error=error)
+                if media_type == "application/pdf":
+                    try:
+                        return await bot.send_document(
+                            self._accountant_id,
+                            file_id,
+                            caption=body,
+                            caption_entities=[profile],
+                            reply_markup=keyboard,
+                        )
+                    except BadRequest as document_error:
+                        trace(
+                            "telegram.accountant_document_error",
+                            level=logging.WARNING,
+                            error=document_error,
+                        )
+        return await bot.send_message(
+            self._accountant_id, body, entities=[profile], reply_markup=keyboard
+        )
 
     async def handle_decision_button(self, update: Update, bot: Bot) -> None:
         query = update.callback_query
@@ -523,13 +555,19 @@ class TelegramBudget:
             "telegram.callback_decided", payment=payment_id, outcome=updated.payment.decision.status
         )
         await query.answer(label)
-        await query.edit_message_text(
-            f"{message.text or ''}\n\nРезультат: {label}", entities=message.entities
-        )
+        suffix = f"\n\nРезультат: {label}"
+        if message.caption is not None:
+            await query.edit_message_caption(
+                caption=message.caption + suffix, caption_entities=message.caption_entities
+            )
+        else:
+            await query.edit_message_text(
+                f"{message.text or ''}{suffix}", entities=message.entities
+            )
 
     async def _extract(
         self, message: Message, bot: Bot
-    ) -> tuple[dict[str, Json] | None, str | None]:
+    ) -> tuple[dict[str, Json] | None, str | None, tuple[str, str] | None]:
         if message.photo:
             file_id, media_type = message.photo[-1].file_id, "image/jpeg"
         elif message.document and message.document.mime_type in {
@@ -542,9 +580,9 @@ class TelegramBudget:
             media_type = message.document.mime_type
             assert media_type is not None
         elif message.document:
-            return {"status": "unsupported_attachment"}, None
+            return {"status": "unsupported_attachment"}, None, None
         else:
-            return None, None
+            return None, None, None
         started = monotonic()
         trace("receipt.start", media_type=media_type)
         attachment = await bot.get_file(file_id)
@@ -555,7 +593,7 @@ class TelegramBudget:
             outcome="unavailable" if receipt.get("status") == "unavailable" else "extracted",
             elapsed_ms=int((monotonic() - started) * 1000),
         )
-        return receipt, sha256(content).hexdigest()
+        return receipt, sha256(content).hexdigest(), (file_id, media_type)
 
     async def deliver_notifications(self, bot: Bot) -> None:
         for notification in self._store.notifications(pending_only=True):
