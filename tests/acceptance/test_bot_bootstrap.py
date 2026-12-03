@@ -1,6 +1,9 @@
 import unittest
+from unittest.mock import AsyncMock, MagicMock
 
 from hackerspace_agent.adapters.telegram_bootstrap import BootstrapCommand, reply_for
+from hackerspace_agent.infrastructure.bootstrap import build_application
+from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
 from hackerspace_agent.infrastructure.config import ConfigurationError, load_bot_config
 
 TEST_CHAT_ID = -100123456
@@ -41,6 +44,24 @@ class BootstrapReplyAcceptanceTest(unittest.TestCase):
         reply = reply_for(BootstrapCommand(TEST_CHAT_ID, "/start", True), TEST_CHAT_ID)
 
         self.assertIsNone(reply)
+
+
+class BudgetHelpAcceptanceTest(unittest.IsolatedAsyncioTestCase):
+    async def test_private_help_describes_receipt_without_calling_agent(self) -> None:
+        budget = MagicMock(spec=TelegramBudget)
+        app = build_application("123456:test-token", TEST_CHAT_ID, budget)
+        update = MagicMock()
+        update.message.text = "/help"
+        update.message.chat.type = "private"
+        update.message.from_user.is_bot = False
+        update.message.reply_text = AsyncMock()
+        handler = next(h for h in app.handlers[0] if "help" in getattr(h, "commands", ()))
+        await handler.callback(update, MagicMock())
+        update.message.reply_text.assert_awaited_once()
+        reply = update.message.reply_text.await_args.args[0]
+        for phrase in ("квитанцию", "Николаю", "Факт", "Движения ДС", "/budget_accept"):
+            self.assertIn(phrase, reply)
+        budget.handle.assert_not_called()
 
 
 class BotConfigAcceptanceTest(unittest.TestCase):
