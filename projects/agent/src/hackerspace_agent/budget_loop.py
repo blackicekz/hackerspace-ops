@@ -17,9 +17,16 @@ class Tool:
 
 
 @dataclass(frozen=True)
+class ChatMessage:
+    role: str
+    text: str
+
+
+@dataclass(frozen=True)
 class Request:
     text: str
     receipt: dict[str, Json] | None = None
+    history: tuple[ChatMessage, ...] = ()
 
 
 @dataclass(frozen=True)

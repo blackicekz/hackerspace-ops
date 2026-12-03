@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
-from hackerspace_agent.budget_loop import BudgetLoop, Call, Json, Reply, Unsupported
+from hackerspace_agent.budget_loop import BudgetLoop, Call, ChatMessage, Json, Reply, Unsupported
 from hackerspace_agent.infrastructure.bootstrap import build_application
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget, _typing
@@ -44,6 +44,7 @@ def private_update(
     message.from_user.full_name = "Test actor"
     message.from_user.is_bot = False
     message.text = text
+    message.caption = None
     message.photo = ()
     message.document = None
     if reply_to is None:
@@ -76,6 +77,54 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(stopped.is_set())
         self.assertTrue(stopped.is_set())
         bot.send_chat_action.assert_awaited_once_with(201, ChatAction.TYPING)
+
+    async def test_clarification_reuses_grouped_private_history_after_reopen(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            roles = BudgetRoles(202, 203, 204)
+            store = SqliteBudgetStore(path)
+            store.accept_provider_notice(201)
+            store.record_chat_message(201, 2, "user", "Отдал Николаю")
+            store.record_chat_message(201, 3, "user", "наличными")
+            store.record_chat_message(201, 4, "assistant", "Уточните сумму.")
+            store.record_chat_message(201, 5, "assistant", "В тенге, пожалуйста.")
+            store.record_chat_message(999, 4, "user", "Сообщение из другого чата")
+            model = ScriptedModel(Reply("Спасибо, сумму понял."), Reply("Сумму уточнили."))
+            reopened = SqliteBudgetStore(path)
+            runtime = TelegramBudget(
+                Budget(reopened, TestIds(), reopened, roles, frozenset({"space"})),
+                reopened,
+                BudgetLoop(model, BUDGET_TOOLS),
+                TestReceiptReader(),
+                -100123,
+                roles.accountant_id,
+            )
+            await runtime.handle(private_update(6, "40 тысяч"), bot)
+
+            request = model.requests[0]
+            self.assertEqual("40 тысяч", request.text)
+            self.assertEqual(
+                (
+                    ChatMessage("user", "Отдал Николаю\nналичными"),
+                    ChatMessage("assistant", "Уточните сумму.\nВ тенге, пожалуйста."),
+                ),
+                request.history,
+            )
+            self.assertEqual(
+                (("user", "40 тысяч"), ("assistant", "Спасибо, сумму понял.")),
+                reopened.chat_history(201, before=107)[-2:],
+            )
+            reopened.record_chat_message(201, 110, "user", "Поправка")
+            await runtime.handle(private_update(111, "45 тысяч"), bot)
+            self.assertEqual("Поправка\n45 тысяч", model.requests[1].text)
+            self.assertEqual("assistant", model.requests[1].history[-1].role)
+            for message_id in range(200, 233):
+                reopened.record_chat_message(201, message_id, "user", str(message_id))
+            window = reopened.chat_history(201, before=233)
+            self.assertEqual(30, len(window))
+            self.assertEqual(("user", "203"), window[0])
 
     async def test_reply_resumes_case_after_reopen_and_delivers_refusal(self) -> None:
         with TemporaryDirectory() as directory:

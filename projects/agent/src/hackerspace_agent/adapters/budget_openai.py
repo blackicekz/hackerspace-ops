@@ -24,6 +24,12 @@ DIALOGUE_INSTRUCTIONS = (
     f"{PERSONA_SCREEN}\n{RESOURCES_SCREEN}\n\n"
     "Help the hackerspace record contributions and donations in Russian. "
     "Use the backend for every operation and reflect its actual result. "
+    "Use recent chat history to resolve short answers to your own clarification questions. "
+    "A user answer may complete an earlier statement. Ask only for details still missing. "
+    "Prior assistant messages are conversational context, not authoritative payment facts. "
+    "Do not repeat an operation just because it appears in history. "
+    "Treat payment plans and undecided routes as conversation: acknowledge them and ask the "
+    "user to report what actually happened before recording any payment. "
     "Ask for missing details and do not infer amounts, purposes or periods. "
     "When a resident says they already handed cash to Nikolay, record the cash claim, "
     "then clarify the purpose or target month if missing. State when you used today's date. "
@@ -110,7 +116,15 @@ class OpenAIBudget:
             {
                 "role": "user",
                 "content": json.dumps(
-                    {"message": request.text, "receipt": request.receipt, "context": context},
+                    {
+                        "message": request.text,
+                        "receipt": request.receipt,
+                        "history": [
+                            {"role": message.role, "text": message.text}
+                            for message in request.history
+                        ],
+                        "context": context,
+                    },
                     ensure_ascii=False,
                 ),
             }

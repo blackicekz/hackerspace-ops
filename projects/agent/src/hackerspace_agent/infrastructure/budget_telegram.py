@@ -21,7 +21,7 @@ from telegram import (
 from telegram.constants import ChatAction
 from telegram.error import TelegramError
 
-from hackerspace_agent.budget_loop import BudgetLoop, Json, Outcome, Request
+from hackerspace_agent.budget_loop import BudgetLoop, ChatMessage, Json, Outcome, Request
 from hackerspace_agent.budget_trace import trace
 from hackerspace_agent.infrastructure.budget_bridge import BudgetBridge
 
@@ -49,6 +49,15 @@ async def _typing(bot: Bot, chat_id: int) -> AsyncIterator[None]:
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+def _merge_history(messages: tuple[tuple[str, str], ...]) -> tuple[ChatMessage, ...]:
+    history: list[ChatMessage] = []
+    for role, text in messages:
+        if history and history[-1].role == role:
+            text = history.pop().text + "\n" + text
+        history.append(ChatMessage(role, text))
+    return tuple(history)
 
 
 class ReceiptReader(Protocol):
@@ -131,6 +140,16 @@ class TelegramBudget:
             return
 
         source = _reference(message.chat_id, message.message_id)
+        history = _merge_history(
+            self._store.chat_history(message.chat_id, before=message.message_id)
+        )
+        text = message.text or message.caption or ""
+        self._store.record_chat_message(
+            message.chat_id, message.message_id, "user", text or "[Вложение]"
+        )
+        if history and history[-1].role == "user":
+            text = f"{history[-1].text}\n{text}" if text else history[-1].text
+            history = history[:-1]
         target = self._store.payment_for_message(source)
         if target is None and message.reply_to_message is not None:
             target = self._store.payment_for_message(
@@ -168,21 +187,20 @@ class TelegramBudget:
                 attachment=receipt,
                 attachment_fingerprint=fingerprint,
             )
-            result = await self._loop.run(
-                Request(message.text or message.caption or "", receipt), bridge
-            )
+            result = await self._loop.run(Request(text, receipt, history), bridge)
         if bridge.payment_id is not None:
             self._store.bind_message(source, bridge.payment_id)
             trace("telegram.payment_bound", payment=bridge.payment_id)
         await self.deliver_notifications(bot)
-        if len(result.reply) <= 3000:
-            reply = await message.reply_text(result.reply)
-        else:
-            # Bound chunk size also for text containing multibyte emoji.
-            for offset in range(0, len(result.reply), 2000):
-                reply = await message.reply_text(result.reply[offset : offset + 2000])
-        if bridge.payment_id is not None:
-            self._store.bind_message(_reference(reply.chat_id, reply.message_id), bridge.payment_id)
+        chunk_size = 2000 if len(result.reply) > 3000 else 3000
+        for offset in range(0, len(result.reply), chunk_size):
+            chunk = result.reply[offset : offset + chunk_size]
+            reply = await message.reply_text(chunk)
+            self._store.record_chat_message(reply.chat_id, reply.message_id, "assistant", chunk)
+            if bridge.payment_id is not None:
+                self._store.bind_message(
+                    _reference(reply.chat_id, reply.message_id), bridge.payment_id
+                )
         trace("telegram.reply_delivered", outcome=result.inability or "replied")
         if (
             bridge.payment_id is not None

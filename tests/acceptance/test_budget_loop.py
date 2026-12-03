@@ -22,6 +22,7 @@ class ScriptedModel:
         self.actions = deque(actions)
         self.contexts: list[dict[str, Json]] = []
         self.history_sizes: list[int] = []
+        self.requests: list[Request] = []
 
     async def next_action(
         self,
@@ -30,6 +31,7 @@ class ScriptedModel:
         tools: tuple[Tool, ...],
         exchanges: tuple[Exchange, ...],
     ) -> Call | Reply | Unsupported:
+        self.requests.append(request)
         self.contexts.append(context)
         self.history_sizes.append(len(exchanges))
         return self.actions.popleft()

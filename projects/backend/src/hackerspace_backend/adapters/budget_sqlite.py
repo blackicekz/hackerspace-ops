@@ -30,7 +30,16 @@ from hackerspace_backend.domain.budget_refund import (
     RefundLine,
 )
 
+CHAT_HISTORY_LIMIT = 30
+
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS budget_chat_message (
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    text TEXT NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
 CREATE TABLE IF NOT EXISTS budget_telegram_identity (
     actor_id INTEGER PRIMARY KEY,
     username TEXT UNIQUE COLLATE NOCASE,
@@ -648,6 +657,28 @@ class SqliteBudgetStore:
                     notification.reason,
                 ),
             )
+
+    def record_chat_message(self, chat_id: int, message_id: int, role: str, text: str) -> None:
+        with self._connection(write=True) as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_chat_message VALUES (?, ?, ?, ?)",
+                (chat_id, message_id, role, text),
+            )
+            connection.execute(
+                "DELETE FROM budget_chat_message WHERE chat_id = ? AND message_id IN ("
+                "SELECT message_id FROM budget_chat_message WHERE chat_id = ? "
+                "ORDER BY message_id DESC LIMIT -1 OFFSET ?)",
+                (chat_id, chat_id, CHAT_HISTORY_LIMIT),
+            )
+
+    def chat_history(self, chat_id: int, *, before: int) -> tuple[tuple[str, str], ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT role, text FROM budget_chat_message "
+                "WHERE chat_id = ? AND message_id < ? ORDER BY message_id",
+                (chat_id, before),
+            )
+            return tuple((str(role), str(text)) for role, text in rows)
 
     def accept_provider_notice(self, actor_id: int) -> None:
         with self._connection(write=True) as connection:

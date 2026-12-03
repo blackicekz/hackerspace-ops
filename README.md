@@ -132,7 +132,11 @@ containing `codex.json` and use `docker compose -f compose.yaml -f compose.budge
 The override supplies the cache path inside the container.
 In private chat the bot explains how it processes payment messages and attachments.
 Participants can activate that
-workflow with `/budget_accept`. The accountant and administrator need to start
+workflow with `/budget_accept`. After acceptance, the bot keeps the latest 30
+dialogue messages per private chat in SQLite and sends the preceding window
+with each new request. Consecutive entries from the same speaker are grouped in
+model context. Attachment contents are passed for the current request only.
+The accountant and administrator need to start
 a private chat with the bot to receive payment cards and alerts. The accountant
 gets the original message with a plan card when the bot can copy it. Use «Да»
 to confirm the amount and date shown on the card and agree the full allocation
