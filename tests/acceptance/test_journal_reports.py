@@ -215,3 +215,15 @@ class JournalReportTest(unittest.IsolatedAsyncioTestCase):
             self.assertRegex(result.reply, r"40\s*000")
             self.assertIsNotNone(analytics.photo)
             self.assertEqual((), store.snapshot())
+
+            unavailable = await BudgetLoop(model, GROUP_TOOLS).run(
+                Request("На сколько мы вышли в минус по операциям с датой в ноябре 2026?"),
+                GroupBudgetBridge(
+                    budget,
+                    BudgetTurn(201, "synthetic-disabled", True, local_date=date(2026, 12, 3)),
+                    "https://t.me/SyntheticBot",
+                ),
+            )
+            self.assertIsNone(unavailable.inability)
+            self.assertEqual((), unavailable.exchanges)
+            self.assertNotIn("₸", unavailable.reply)
