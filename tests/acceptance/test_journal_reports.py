@@ -10,7 +10,11 @@ from unittest.mock import AsyncMock, patch
 from hackerspace_agent.adapters.budget_codex import CodexBudget
 from hackerspace_agent.adapters.codex_oauth import CodexOAuth
 from hackerspace_agent.budget_loop import BudgetLoop, Call, Json, Outcome, Reply, Request
-from hackerspace_agent.infrastructure.budget_analytics import REPORT_TOOL, BudgetAnalytics
+from hackerspace_agent.infrastructure.budget_analytics import (
+    MAX_CHART_GROUPS,
+    REPORT_TOOL,
+    BudgetAnalytics,
+)
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS, GroupBudgetBridge
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
@@ -40,13 +44,13 @@ _SHEET = """
 _ROLES = BudgetRoles(202, 203, 204)
 
 
-def _budget(path: Path) -> tuple[Budget, SqliteBudgetStore]:
+def _budget(path: Path, sheet: str = _SHEET) -> tuple[Budget, SqliteBudgetStore]:
     store = SqliteBudgetStore(path)
     reader = GoogleSheetsJournalReader("synthetic", lambda: "synthetic-token")
 
     def load() -> JournalSnapshot:
         with patch("hackerspace_backend.adapters.budget_sheets.urlopen") as open_url:
-            open_url.return_value.__enter__.return_value = BytesIO(_SHEET.encode())
+            open_url.return_value.__enter__.return_value = BytesIO(sheet.encode())
             return reader.load()
 
     journal = JournalView(
@@ -180,6 +184,55 @@ class JournalReportTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(2, len(model.requests[-1].history))
             self.assertIn("40 000", model.requests[-1].history[-1].text)
             next_turn.message.reply_text.assert_awaited_once()
+
+    async def test_chart_group_budget_is_independent_of_twelve_months(self) -> None:
+        months = [
+            date(1995 + index // 12, index % 12 + 1, 1) for index in range(MAX_CHART_GROUPS + 2)
+        ]
+        sheet = json.dumps(
+            {
+                "values": [
+                    *[
+                        [month.isoformat(), "Resident", "Приход", 100, 100, "", "Взнос", "Факт", ""]
+                        for month in months[:-1]
+                    ],
+                    ["", "Текущий баланс", "", 0],
+                ]
+            }
+        )
+        with TemporaryDirectory() as tmp:
+            budget, _ = _budget(Path(tmp) / "budget.sqlite", sheet)
+            analytics = BudgetAnalytics()
+            resident = BudgetTurn(201, "resident", True)
+            args: dict[str, Json] = {
+                "start": months[0].isoformat(),
+                "axis": "paid_on",
+                "group": "month",
+                "chart_measure": "income_expense",
+            }
+            turn = analytics.new_turn()
+            for size in (13, 14, MAX_CHART_GROUPS + 1, MAX_CHART_GROUPS):
+                with self.subTest(size=size):
+                    if size in (13, 14, MAX_CHART_GROUPS + 1):
+                        turn = analytics.new_turn()
+                    result = await turn.execute(
+                        budget,
+                        resident,
+                        Call("report_journal", {**args, "end": months[size].isoformat()}, "chart"),
+                    )
+                    self.assertEqual(Outcome.OK, result.outcome)
+                    self.assertEqual(size, result.data["group_count"])
+                    totals = result.data["totals"]
+                    assert isinstance(totals, dict)
+                    self.assertEqual(size * 10_000, totals["net_minor"])
+                    if size > MAX_CHART_GROUPS:
+                        self.assertEqual("too_many_groups", result.data["chart"])
+                        self.assertIsNone(turn.photo)
+                    else:
+                        self.assertEqual("ready", result.data["chart"])
+                        assert turn.photo is not None
+                        with Image.open(BytesIO(turn.photo)) as image:
+                            self.assertEqual("PNG", image.format)
 
     @unittest.skipUnless(
         os.getenv("HACKERSPACE_RUN_BUDGET_LIVE_EVAL") == "1", "live eval is opt-in"

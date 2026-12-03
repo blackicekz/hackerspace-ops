@@ -5,7 +5,6 @@ from PIL import Image, ImageDraw, ImageFont
 
 from hackerspace_backend.application.journal_report import DateAxis, JournalReport, format_kzt
 
-MAX_CHART_GROUPS = 12
 _FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 
@@ -19,8 +18,6 @@ class ChartMeasure(StrEnum):
 
 def render_chart(report: JournalReport, measure: ChartMeasure) -> bytes:
     groups = report.groups or (("Итого", report.total),)
-    if len(groups) > MAX_CHART_GROUPS:
-        raise ValueError("too many groups for a chart")
     names = {
         "income": "Приходы",
         "expense": "Расходы",
@@ -46,7 +43,7 @@ def render_chart(report: JournalReport, measure: ChartMeasure) -> bytes:
     values = [value for _, row in series for value in row]
     low = min(0, *values)
     high = max(0, *values)
-    width, height = 1200, 640
+    width, height = max(1200, min(1600, 110 * len(groups))), 640
     image = Image.new("RGB", (width, height), "#151918")
     draw = ImageDraw.Draw(image)
     title = ImageFont.truetype(_FONT, 33)
@@ -76,16 +73,32 @@ def render_chart(report: JournalReport, measure: ChartMeasure) -> bytes:
         return bottom - ((value - low) * (bottom - top)) // span
 
     zero = ordinate(0)
-    draw.line((42, zero, width - 42, zero), fill="#9eaaa3", width=2)
-    step = (width - 84) // len(groups)
-    bar_width = min(98, (step - 14) // len(series))
+    plot_left = 130
+    plot_right = width - 42
+    plot_width = plot_right - plot_left
+    for value in {low, high, 0}:
+        y = ordinate(value)
+        draw.line((plot_left, y, plot_right, y), fill="#323d38")
+        if value == 0 or abs(y - zero) >= 16:
+            label = str(value) if measure is ChartMeasure.COUNT else format_kzt(value)
+            draw.text((plot_left - 8, y), label, font=narrow, fill="#c1cec6", anchor="rm")
+    draw.line((plot_left, zero, plot_right, zero), fill="#9eaaa3", width=2)
+    step = plot_width // len(groups)
+    label_stride = max(1, (95 + step - 1) // step)
+    gap = min(14, step // 4)
+    bar_width = min(98, (step - gap) // len(series))
     for idx, (label, _) in enumerate(groups):
-        center = 42 + idx * step + step // 2
-        while len(label) > 1 and draw.textlength(label, font=narrow) > step - 4:
-            label = label[:-1] if not label.endswith("…") else label[:-2] + "…"
-            if not label.endswith("…"):
+        center = plot_left + (2 * idx + 1) * plot_width // (2 * len(groups))
+        if idx % label_stride == 0:
+            label_width = step * label_stride - 4
+            if draw.textlength(label, font=narrow) > label_width:
+                label = label.rstrip("…")
+                while label and draw.textlength(label + "…", font=narrow) > label_width:
+                    label = label[:-1]
                 label += "…"
-        draw.text((center, 579), label, anchor="mm", font=narrow, fill="#f2f3ef")
+            half = int(draw.textlength(label, font=narrow) / 2) + 4
+            tick = min(width - half, max(half, center))
+            draw.text((tick, 579), label, anchor="mm", font=narrow, fill="#f2f3ef")
         first_left = center - bar_width * len(series) // 2
         for j, (_, row) in enumerate(series):
             value = row[idx]
@@ -93,16 +106,18 @@ def render_chart(report: JournalReport, measure: ChartMeasure) -> bytes:
             y = ordinate(value)
             if value:
                 draw.rectangle(
-                    (left, min(y, zero), left + bar_width - 4, max(y, zero)), fill=colors[j]
+                    (left, min(y, zero), left + max(0, bar_width - 4), max(y, zero)),
+                    fill=colors[j],
                 )
             text = str(value) if measure is ChartMeasure.COUNT else format_kzt(value)
-            draw.text(
-                (left + bar_width // 2, y - 12 if value >= 0 else y + 12),
-                text,
-                anchor="mm",
-                font=narrow,
-                fill="#f2f3ef",
-            )
+            if draw.textlength(text, font=narrow) <= bar_width - 4:
+                draw.text(
+                    (left + bar_width // 2, y - 12 if value >= 0 else y + 12),
+                    text,
+                    anchor="mm",
+                    font=narrow,
+                    fill="#f2f3ef",
+                )
     stream = BytesIO()
     image.save(stream, format="PNG")
     return stream.getvalue()

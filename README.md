@@ -250,7 +250,7 @@ Set `HACKERSPACE_BUDGET_ANALYTICS_ENABLED=1` for reports in private chat and the
 resident group. Ask for income, expenses, net change or transaction count by
 transaction date or target month. Bar charts can compare income and expenses
 side by side, or show a single measure. Grouping by month, purpose or expense
-article supports up to 12 groups per chart. The report and chart use the same
+article supports up to 370 groups per chart. Dense charts label a subset of marks. The report and chart use the same
 cached journal snapshot. Use the balance command for the current cash balance.
 
 ### Budget bot logs

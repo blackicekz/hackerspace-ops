@@ -113,4 +113,7 @@ The result contains totals, group breakdowns, transaction counts and any
 rows with unmapped target periods. Monetary values are returned in integer
 tiyn and as formatted KZT strings. Optional `chart_measure` accepts
 `income_expense`, `income`, `expense`, `net` or `count`. Telegram can attach
-one chart per reply. The chart pipeline sends no rows or PNG bytes to the model.
+one chart per reply. The report tool checks a common limit of 370 groups before
+rendering. An oversized chart returns complete totals and allows a revised
+request in the same turn. The group list sent to the model is a preview of up
+to 24 groups. The chart uses the complete selected series. The chart pipeline sends no rows or PNG bytes to the model.

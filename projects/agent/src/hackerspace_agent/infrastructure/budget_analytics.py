@@ -3,7 +3,7 @@ import logging
 from datetime import date
 from threading import Lock
 
-from hackerspace_backend.adapters.journal_chart import MAX_CHART_GROUPS, ChartMeasure, render_chart
+from hackerspace_backend.adapters.journal_chart import ChartMeasure, render_chart
 from hackerspace_backend.application.budget import Budget, BudgetTurn
 from hackerspace_backend.application.journal_report import (
     DateAxis,
@@ -15,6 +15,9 @@ from hackerspace_backend.application.journal_report import (
 
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
 from hackerspace_agent.budget_trace import trace
+
+MAX_CHART_GROUPS = 370
+_MAX_GROUPS_FOR_MODEL = 24
 
 REPORT_TOOL = Tool(
     "report_journal",
@@ -126,13 +129,19 @@ class AnalyticsTurn:
                     "totals": _amounts(report.total),
                     "groups": [
                         {"label": label, **_amounts(amounts)}
-                        for label, amounts in report.groups[:MAX_CHART_GROUPS]
+                        for label, amounts in report.groups[:_MAX_GROUPS_FOR_MODEL]
                     ],
                     "group_count": len(report.groups),
+                    "chart_group_limit": MAX_CHART_GROUPS,
                     "unknown_period_rows": report.unknown_period_rows,
                     "chart": chart_status,
                 }
-                trace("journal.report_ready", rows=report.total.count, chart=chart_status)
+                trace(
+                    "journal.report_ready",
+                    rows=report.total.count,
+                    groups=len(report.groups),
+                    chart=chart_status,
+                )
                 return ToolResult(Outcome.OK, data), photo
             except PermissionError:
                 return ToolResult(Outcome.FORBIDDEN, {}), None
@@ -143,5 +152,7 @@ class AnalyticsTurn:
                 self._slot.release()
 
         result, self.photo = await asyncio.to_thread(compute)
-        self._completed = result.outcome is Outcome.OK
+        self._completed = (
+            result.outcome is Outcome.OK and result.data.get("chart") != "too_many_groups"
+        )
         return result
