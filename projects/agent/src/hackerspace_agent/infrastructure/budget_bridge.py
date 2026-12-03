@@ -353,7 +353,7 @@ class BudgetBridge:
         try:
             match call.name:
                 case "show_resources":
-                    return ToolResult(Outcome.OK, {}, RESOURCES_SCREEN)
+                    return ToolResult(Outcome.OK, {"directory": RESOURCES_SCREEN})
                 case "read_journal":
                     count = (
                         _integer(data, "count", minimum=1)
@@ -366,25 +366,23 @@ class BudgetBridge:
                     report = self._budget.recent_transactions(
                         self._turn, count=count, last_30_days=recent
                     )
-                    rows = [
-                        f"{row.date:%d.%m.%Y} · {row.cells[1]} · {row.cells[2]} "
-                        f"{row.cells[3]} ₸ · {row.cells[6]} · {row.cells[7]}"
-                        for row in report.transactions
-                    ]
-                    display = "\n".join(
-                        [
-                            f"Текущий баланс: {report.balance:,} ₸".replace(",", " "),
-                            f"Операций: {len(rows)}",
-                            *rows,
-                        ]
-                    )
                     return ToolResult(
                         Outcome.OK,
                         {
                             "balance_kzt": report.balance,
-                            "transactions": [list(row.cells) for row in report.transactions],
+                            "transactions": [
+                                {
+                                    "date": row.date.isoformat(),
+                                    "counterparty": row.cells[1],
+                                    "type": row.cells[2],
+                                    "amount_kzt": row.cells[3],
+                                    "period": row.cells[5],
+                                    "purpose": row.cells[6],
+                                    "status": row.cells[7],
+                                }
+                                for row in report.transactions
+                            ],
                         },
-                        display,
                     )
                 case "record_claim":
                     case = self._budget.record_assertion(
@@ -539,9 +537,11 @@ class BudgetBridge:
         except RecipientMismatch:
             return ToolResult(
                 Outcome.CLARIFY,
-                {"reason": "recipient_mismatch"},
-                "Получатель в чеке отличается от реквизитов спейса. "
-                "Вы уверены, что это правильная квитанция?",
+                {
+                    "reason": "recipient_mismatch",
+                    "question": "Получатель в чеке отличается от реквизитов спейса. "
+                    "Вы уверены, что это правильная квитанция?",
+                },
             )
         except OSError as error:
             trace("backend.io_error", level=logging.ERROR, error=error)

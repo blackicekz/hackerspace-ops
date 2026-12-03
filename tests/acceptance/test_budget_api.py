@@ -483,7 +483,7 @@ class BudgetApiTest(unittest.TestCase):
         mismatch = {**evidence, "recipient": "space-recipient", "recipient_account": "+77009999999"}
         result = asyncio.run(BudgetBridge(self.budget, turn, mismatch).execute(call))
         self.assertEqual(Outcome.CLARIFY, result.outcome)
-        self.assertIn("Вы уверены, что это правильная квитанция?", result.display or "")
+        self.assertIn("Вы уверены, что это правильная квитанция?", str(result.data["question"]))
         self.assertEqual((), self.store.snapshot())
         valid = {
             **evidence,

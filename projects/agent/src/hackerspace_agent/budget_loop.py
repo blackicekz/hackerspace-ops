@@ -49,7 +49,6 @@ class Outcome(StrEnum):
 class ToolResult:
     outcome: Outcome
     data: dict[str, Json]
-    display: str | None = None
 
 
 @dataclass(frozen=True)
@@ -159,8 +158,6 @@ class BudgetLoop:
                     elapsed_ms=int((monotonic() - started) * 1000),
                 )
                 exchanges.append(Exchange(action, result))
-                if result.display is not None and result.outcome in {Outcome.OK, Outcome.CLARIFY}:
-                    return TurnResult(result.display, tuple(exchanges))
                 if result.outcome in _TERMINAL_OUTCOMES:
                     reason, cause = result.outcome, "backend_outcome"
                     break

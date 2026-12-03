@@ -1,5 +1,6 @@
 import unittest
 from collections import deque
+from unittest.mock import patch
 
 from hackerspace_agent.budget_loop import (
     BudgetLoop,
@@ -23,6 +24,7 @@ class ScriptedModel:
         self.contexts: list[dict[str, Json]] = []
         self.history_sizes: list[int] = []
         self.requests: list[Request] = []
+        self.received_exchanges: list[tuple[Exchange, ...]] = []
 
     async def next_action(
         self,
@@ -32,6 +34,7 @@ class ScriptedModel:
         exchanges: tuple[Exchange, ...],
     ) -> Call | Reply | Unsupported:
         self.requests.append(request)
+        self.received_exchanges.append(exchanges)
         self.contexts.append(context)
         self.history_sizes.append(len(exchanges))
         return self.actions.popleft()
@@ -68,6 +71,23 @@ class BudgetLoopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("Как разнести платёж?", first.reply)
         self.assertEqual((), second.exchanges)
         self.assertEqual([], backend.alerts)
+
+    async def test_backend_results_reach_model_before_user_reply(self) -> None:
+        for tool_result in (
+            ToolResult(Outcome.OK, {"balance_kzt": 168775}),
+            ToolResult(Outcome.CLARIFY, {"reason": "recipient_mismatch"}),
+        ):
+            with self.subTest(outcome=tool_result.outcome):
+                backend = TestBackend(tool_result.outcome)
+                call = Call("read_journal", {}, "journal")
+                model = ScriptedModel(call, Reply("Ответ сформулирован агентом."))
+                with patch.object(backend, "execute", return_value=tool_result):
+                    result = await BudgetLoop(
+                        model, (Tool("read_journal", "Read journal", {}),)
+                    ).run(Request("Вопрос"), backend)
+                self.assertEqual([(), (Exchange(call, tool_result),)], model.received_exchanges)
+                self.assertEqual("Ответ сформулирован агентом.", result.reply)
+                self.assertEqual([], backend.alerts)
 
     async def test_forbidden_tool_result_stops_the_model_and_reports_once(self) -> None:
         call = Call("confirm_receipt", {}, "call-1")
