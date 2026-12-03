@@ -204,6 +204,9 @@ class Budget:
         if len(self._tariffs) != len(tariffs):
             raise ValueError("tariff IDs must be unique")
 
+    def is_configured_recipient(self, recipient: str) -> bool:
+        return _recipient_key(recipient) in self._recipient_refs
+
     def record_intermediary(
         self,
         turn: BudgetTurn,

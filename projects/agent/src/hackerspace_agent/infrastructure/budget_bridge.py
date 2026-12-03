@@ -239,6 +239,10 @@ def _rows(data: dict[str, Json]) -> tuple[dict[str, Json], ...]:
     return tuple(objects)
 
 
+def _attachment_recipient(attachment: dict[str, Json]) -> str | None:
+    return _text(attachment, "recipient_account") or _text(attachment, "recipient")
+
+
 def _receipt_evidence(
     data: dict[str, Json],
     attachment: dict[str, Json] | None,
@@ -258,7 +262,7 @@ def _receipt_evidence(
     return ReceiptEvidence(
         int(amount),
         date.fromisoformat(_required_text(attachment, "date")),
-        _text(attachment, "recipient_account") or _text(attachment, "recipient"),
+        _attachment_recipient(attachment),
         _text(attachment, "transaction_ref"),
         _text(attachment, "sender"),
         currency,
@@ -340,8 +344,16 @@ class BudgetBridge:
     def payment_id(self) -> str | None:
         return self._turn.payment_id
 
+    def _receipt_destination(self) -> str:
+        recipient = _attachment_recipient(self._attachment) if self._attachment else None
+        if recipient is None:
+            return "unknown"
+        return "space" if self._budget.is_configured_recipient(recipient) else "different"
+
     async def read_context(self) -> dict[str, Json]:
         context: dict[str, Json] = {"roles": list(self._budget.capabilities(self._turn))}
+        if self._attachment is not None:
+            context["receipt_destination"] = self._receipt_destination()
         context["tariffs"] = [
             {"id": tariff.id, "name": tariff.name, "amount": tariff.amount}
             for tariff in self._budget.tariff_options(self._turn)
@@ -391,6 +403,12 @@ class BudgetBridge:
                     )
                     self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "record_intermediary_transfer":
+                    if self._receipt_destination() == "space":
+                        trace("receipt.intermediary_rejected", reason="configured_recipient")
+                        return ToolResult(
+                            Outcome.CLARIFY,
+                            {"reason": "direct_space_receipt", "next_tool": "record_claim"},
+                        )
                     period = _text(data, "period")
                     transfer = self._budget.record_intermediary(
                         self._turn,

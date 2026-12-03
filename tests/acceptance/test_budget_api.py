@@ -309,6 +309,42 @@ class BudgetApiTest(unittest.TestCase):
             self.budget.record_assertion(BudgetTurn(9, "unrelated", True), evidence)
         self.assertEqual((repeated,), self.store.snapshot())
 
+    def test_receipt_for_configured_recipient_cannot_create_intermediary_route(self) -> None:
+        async def replay() -> None:
+            turn = BudgetTurn(1, "direct-receipt", True)
+            receipt: dict[str, Json] = {
+                "recipient": "space-recipient",
+                "amount": "50000",
+                "currency": "KZT",
+                "date": self.payment_date.isoformat(),
+            }
+            bridge = BudgetBridge(self.budget, turn, receipt)
+            self.assertEqual("space", (await bridge.read_context())["receipt_destination"])
+            route = await bridge.execute(
+                Call(
+                    "record_intermediary_transfer",
+                    {"intermediary_id": 2, "asset": "KZT", "reported_amount": "50000"},
+                    "wrong-tool",
+                )
+            )
+            self.assertEqual(Outcome.CLARIFY, route.outcome)
+            self.assertEqual("direct_space_receipt", route.data["reason"])
+            self.assertNotIn("route_id", route.data)
+            claim = await bridge.execute(Call("record_claim", {}, "direct"))
+            self.assertEqual(Outcome.OK, claim.outcome)
+            (case,) = self.store.snapshot()
+            self.assertEqual(50_000, case.payment.claimed_amount)
+            self.assertEqual(ReceiptStatus.CLAIMED, case.payment.decision.status)
+
+            conflicting = BudgetBridge(
+                self.budget, turn, {**receipt, "recipient_account": "different-account"}
+            )
+            self.assertEqual("different", (await conflicting.read_context())["receipt_destination"])
+            rejected = await conflicting.execute(Call("record_claim", {}, "different"))
+            self.assertEqual("recipient_mismatch", rejected.data["reason"])
+
+        asyncio.run(replay())
+
     def test_intermediary_route_creates_only_the_space_receipt(self) -> None:
         month = date(2026, 12, 1)
         resident = BudgetTurn(1, "first-leg", True)
