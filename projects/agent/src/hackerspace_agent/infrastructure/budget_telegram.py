@@ -160,7 +160,7 @@ class TelegramBudget:
             bridge.payment_id is not None
             and sender.id != self._accountant_id
             and any(
-                exchange.call.name in {"record_claim", "record_allocation"}
+                exchange.call.name in {"record_claim", "record_cash_claim", "record_allocation"}
                 and exchange.result.outcome is Outcome.OK
                 for exchange in result.exchanges
             )
@@ -194,10 +194,12 @@ class TelegramBudget:
             )
         if self._store.has_accountant_card(card_source):
             return
+        method = " наличными" if case.evidence.cash_handover else ""
+        reported_date = case.evidence.paid_on.strftime("%d.%m.%Y")
         try:
             card = await bot.send_message(
                 self._accountant_id,
-                f"Поступили ли {payment.claimed_amount} ₸ от {case.evidence.paid_on:%d.%m.%Y}?\n"
+                f"Поступили ли {payment.claimed_amount} ₸{method} от {reported_date}?\n"
                 f"Платёж {payment.id}.\n{summary}\n"
                 "«Да» подтверждает сумму и дату, а также полное разнесение, если оно указано. "
                 "Если данные отличаются, ответьте на карточку сообщением.",

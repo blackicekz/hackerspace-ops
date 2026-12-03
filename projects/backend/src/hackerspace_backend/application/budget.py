@@ -45,6 +45,7 @@ class ReceiptEvidence:
     transaction_ref: str | None = None
     payer_label: str | None = None
     currency: str = "KZT"
+    cash_handover: bool = False
 
     def __post_init__(self) -> None:
         if self.currency != "KZT":
@@ -213,6 +214,26 @@ class Budget:
             )
         )
 
+    def record_cash_claim(
+        self, turn: BudgetTurn, *, amount: int, paid_on: date | None = None
+    ) -> BudgetCase:
+        if not turn.is_resident:
+            self._forbid(turn)
+        date_of_payment = paid_on or turn.local_date
+        if date_of_payment is None:
+            raise ValueError("identify the date of the cash handover")
+        if turn.local_date is not None and date_of_payment > turn.local_date:
+            raise ValueError("cash handover date cannot be in the future")
+        evidence = ReceiptEvidence(amount, date_of_payment, None, cash_handover=True)
+        payment = Payment(
+            self._identifiers.new_id(),
+            amount,
+            (ReceiptDecision(ReceiptStatus.CLAIMED, turn.source_ref, turn.actor_id),),
+        )
+        return self._repository.record_claim(
+            BudgetCase(payment, turn.actor_id, evidence, turn.actor_label)
+        )
+
     def record_assertion(
         self,
         turn: BudgetTurn,
@@ -221,6 +242,8 @@ class Budget:
         route_id: str | None = None,
         fingerprint: str | None = None,
     ) -> BudgetCase:
+        if evidence.cash_handover:
+            raise ValueError("use the cash handover operation")
         if not evidence.recipient_ref:
             raise RecipientUnknown("identify the receipt destination")
         if evidence.recipient_ref not in self._recipient_refs:

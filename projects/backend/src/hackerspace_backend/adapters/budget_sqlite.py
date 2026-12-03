@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS budget_case (
     transaction_ref TEXT,
     payer_label TEXT,
     submitter_label TEXT,
+    cash_handover INTEGER NOT NULL DEFAULT 0,
     UNIQUE (recipient_ref, transaction_ref)
 );
 CREATE TABLE IF NOT EXISTS budget_intermediary (
@@ -161,6 +162,10 @@ class SqliteBudgetStore:
                 connection.execute("ALTER TABLE budget_case ADD COLUMN payer_label TEXT")
             if "submitter_label" not in case_columns:
                 connection.execute("ALTER TABLE budget_case ADD COLUMN submitter_label TEXT")
+            if "cash_handover" not in case_columns:
+                connection.execute(
+                    "ALTER TABLE budget_case ADD COLUMN cash_handover INTEGER NOT NULL DEFAULT 0"
+                )
             columns = connection.execute("PRAGMA table_info(budget_allocation)")
             if all(column[1] != "comment" for column in columns):
                 connection.execute(
@@ -268,7 +273,7 @@ class SqliteBudgetStore:
                 case = existing
             else:
                 connection.execute(
-                    "INSERT INTO budget_case VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO budget_case VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         case.payment.id,
                         case.submitted_by,
@@ -278,6 +283,7 @@ class SqliteBudgetStore:
                         evidence.transaction_ref,
                         evidence.payer_label,
                         case.submitter_label,
+                        evidence.cash_handover,
                     ),
                 )
                 self._write_payment(connection, case.payment)
@@ -671,13 +677,13 @@ class SqliteBudgetStore:
     def _read(connection: sqlite3.Connection, payment_id: str) -> BudgetCase:
         case = connection.execute(
             "SELECT submitted_by, claimed_amount, paid_on, recipient_ref, "
-            "transaction_ref, payer_label, submitter_label "
+            "transaction_ref, payer_label, submitter_label, cash_handover "
             "FROM budget_case WHERE id = ?",
             (payment_id,),
         ).fetchone()
         if case is None:
             raise KeyError(payment_id)
-        submitted_by, amount, paid_on, recipient_ref, transaction_ref, payer, submitter = case
+        submitted_by, amount, paid_on, recipient_ref, transaction_ref, payer, submitter, cash = case
         decision_rows = connection.execute(
             "SELECT status, source_ref, actor_id, received_amount, received_on "
             "FROM budget_receipt_decision WHERE case_id = ? ORDER BY position",
@@ -720,7 +726,12 @@ class SqliteBudgetStore:
             payment,
             submitted_by,
             ReceiptEvidence(
-                amount, date.fromisoformat(paid_on), recipient_ref, transaction_ref, payer
+                amount,
+                date.fromisoformat(paid_on),
+                recipient_ref,
+                transaction_ref,
+                payer,
+                cash_handover=bool(cash),
             ),
             submitter,
         )

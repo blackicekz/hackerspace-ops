@@ -78,6 +78,13 @@ BUDGET_TOOLS = (
         ),
     ),
     Tool(
+        "record_cash_claim",
+        "Record a resident's explicit statement that they actually handed KZT cash "
+        "to Nikolay, the accountant. No receipt or account number is needed. "
+        "Use the stated date when supplied. Otherwise the backend uses the local message date.",
+        _schema({"amount": _AMOUNT, "paid_on": _TEXT}, ["amount"]),
+    ),
+    Tool(
         "record_intermediary_transfer",
         "Record a transfer to an intermediary without creating a space receipt. "
         "Ask for the intermediary @username, asset and amount when absent.",
@@ -235,6 +242,7 @@ def _view(case: BudgetCase) -> dict[str, Json]:
         "status": payment.decision.status,
         "claimed_amount": payment.claimed_amount,
         "payer_label": case.evidence.payer_label,
+        "method": "cash" if case.evidence.cash_handover else "transfer",
         "confirmed_amount": payment.cash_amount,
         "allocation_state": "proposed" if payment.candidate else "agreed" if lines else "missing",
         "lines": [
@@ -332,6 +340,16 @@ class BudgetBridge:
                         _receipt_evidence(data, self._attachment, "paid_on"),
                         route_id=_text(data, "route_id"),
                         fingerprint=self._attachment_fingerprint,
+                    )
+                    self._turn = replace(self._turn, payment_id=case.payment.id)
+                case "record_cash_claim":
+                    if self._attachment is not None:
+                        raise ValueError("record cash handover from a text statement")
+                    paid_on = _text(data, "paid_on")
+                    case = self._budget.record_cash_claim(
+                        self._turn,
+                        amount=_amount(data),
+                        paid_on=date.fromisoformat(paid_on) if paid_on else None,
                     )
                     self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "record_intermediary_transfer":

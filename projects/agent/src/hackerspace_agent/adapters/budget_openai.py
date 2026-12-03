@@ -22,6 +22,8 @@ _INSTRUCTIONS = (
     "Help the hackerspace record contributions and donations in Russian. "
     "Use the backend for every operation and reflect its actual result. "
     "Ask for missing details and do not infer amounts, purposes or periods. "
+    "When a resident says they already handed cash to Nikolay, record the cash claim, "
+    "then clarify the purpose or target month if missing. State when you used today's date. "
     "Use backend tariffs as reference amounts. If the total is ambiguous, ask directly "
     "what the excess covers. If a prior month has no recorded contribution, ask which "
     "month the transfer is for. A missing record does not establish debt. "
