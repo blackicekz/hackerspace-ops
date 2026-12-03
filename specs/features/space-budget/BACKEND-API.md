@@ -65,3 +65,28 @@ a short explanation. The expense is immediately factual in the backend. The
 journal exporter publishes it as «Расход / Факт» on its next successful cycle.
 The cash movement has a negative sign. Replaying the same source does not create
 another expense.
+
+## Model tool inventory
+
+| Tool | Runtime boundary and effect |
+|---|---|
+| `show_resources` | Returns the static Black Ice directory. |
+| `read_journal` | Reads the Google Sheets balance and recent rows for residents, the accountant or the admin. |
+| `record_claim` | Records a provisional receipt, using attached facts when present. Can link the onward transfer from an intermediary. |
+| `record_cash_claim` | Records actual cash handed to the accountant as a resident's claim. |
+| `record_intermediary_transfer` | Issues a route reference without recording funds received by Black Ice. |
+| `record_allocation` | Proposes a complete split or records the accountant's agreement. |
+| `record_known_receipt` | Records the accountant's report of a received transfer. A repeated attachment can resolve the existing claim. |
+| `select_payment` | Allows the accountant to bind an explicit payment ID to the current turn without changing payment status. |
+| `confirm_receipt` | Records the accountant's confirmation for the bound payment. |
+| `list_pending_receipts` | Lists pending cases for the accountant. |
+| `confirm_receipts` | Records receipt for the selected pending cases, leaving agreement on allocation as a separate operation. |
+| `mark_not_received` | Resolves a pending claim as not received at the accountant's direction. |
+| `record_expense` | Records an actual expense reported by the accountant. |
+| `record_refund` | Records an actual refund and returns its reference. |
+| `set_refund_limit` | Records the accountant's limit for an identified factual contribution line. |
+| `allocate_refund` | Validates and allocates an actual refund against factual contribution lines. |
+
+An attached receipt supplies the bank facts directly. A text-only claim or
+accountant's report requires the applicable facts in the tool arguments.
+Refund tools use the factual contribution positions returned by the backend.

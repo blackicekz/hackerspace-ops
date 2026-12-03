@@ -399,6 +399,65 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual((ReceiptStatus.CONFIRMED,), statuses)
         self.assertEqual(2, len(self.store.snapshot()))
 
+    def test_accountant_attachment_confirms_same_claim_by_fingerprint(self) -> None:
+        evidence: dict[str, Json] = {
+            "amount": "25000",
+            "date": self.payment_date.isoformat(),
+            "recipient": "space-recipient",
+            "currency": "KZT",
+            "sender": "Payer",
+        }
+        claim = BudgetBridge(self.budget, BudgetTurn(1, "resident-pdf", True), evidence, "file")
+        received = BudgetBridge(self.budget, BudgetTurn(2, "accountant-pdf"), evidence, "file")
+        first = asyncio.run(claim.execute(Call("record_claim", {}, "claim")))
+        second = asyncio.run(received.execute(Call("record_known_receipt", {}, "received")))
+        self.assertEqual(Outcome.OK, first.outcome)
+        self.assertEqual(Outcome.OK, second.outcome)
+        self.assertEqual(first.data["case_id"], second.data["case_id"])
+        (saved,) = self.store.snapshot()
+        self.assertEqual(25_000, saved.payment.cash_amount)
+
+    def test_select_payment_is_accountant_only_and_binds_without_confirming(self) -> None:
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "claim-for-selection", True),
+            ReceiptEvidence(25_000, self.payment_date, "space-recipient"),
+        )
+        select = Call("select_payment", {"payment_id": claim.payment.id}, "select")
+        resident = BudgetBridge(self.budget, BudgetTurn(1, "self-select", True))
+        accountant = BudgetBridge(self.budget, BudgetTurn(2, "accountant-select"))
+        self.assertEqual(Outcome.FORBIDDEN, asyncio.run(resident.execute(select)).outcome)
+        result = asyncio.run(accountant.execute(select))
+        self.assertEqual(Outcome.OK, result.outcome)
+        self.assertEqual(claim.payment.id, accountant.payment_id)
+        self.assertEqual(ReceiptStatus.CLAIMED, result.data["status"])
+        self.assertEqual([], result.data["factual_contributions"])
+        confirmed = asyncio.run(
+            accountant.execute(
+                Call(
+                    "confirm_receipt",
+                    {"amount": 25_000, "received_on": self.payment_date.isoformat()},
+                    "confirm",
+                )
+            )
+        )
+        self.assertEqual(ReceiptStatus.CONFIRMED, confirmed.data["status"])
+
+    def test_future_transfer_is_a_clarification_without_a_payment(self) -> None:
+        bridge = BudgetBridge(
+            self.budget, BudgetTurn(1, "future", True, local_date=date(2026, 12, 1))
+        )
+        result = asyncio.run(
+            bridge.execute(
+                Call(
+                    "record_claim",
+                    {"amount": 25_000, "paid_on": "2026-12-02", "recipient": "space-recipient"},
+                    "claim",
+                )
+            )
+        )
+        self.assertEqual(Outcome.CLARIFY, result.outcome)
+        self.assertEqual((), self.store.snapshot())
+
     def test_model_arguments_cannot_replace_extracted_recipient_or_currency(self) -> None:
         args: dict[str, Json] = {
             "amount": 25_000,

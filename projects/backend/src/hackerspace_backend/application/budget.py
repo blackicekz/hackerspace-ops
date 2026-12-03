@@ -263,14 +263,17 @@ class Budget:
         route_id: str | None = None,
         fingerprint: str | None = None,
     ) -> BudgetCase:
+        if turn.local_date is not None and evidence.paid_on > turn.local_date:
+            raise ValueError("payment date cannot be in the future")
         if evidence.cash_handover:
             raise ValueError("use the cash handover operation")
         if not evidence.recipient_ref:
             raise RecipientUnknown("identify the receipt destination")
-        if _recipient_key(evidence.recipient_ref) not in self._recipient_refs:
+        recipient_key = _recipient_key(evidence.recipient_ref)
+        if recipient_key not in self._recipient_refs:
             raise RecipientMismatch("receipt destination differs from the space's destination")
-        if _recipient_key(evidence.recipient_ref).startswith("+7"):
-            evidence = replace(evidence, recipient_ref=_recipient_key(evidence.recipient_ref))
+        if recipient_key.startswith("+7"):
+            evidence = replace(evidence, recipient_ref=recipient_key)
         payment = Payment(
             self._identifiers.new_id(),
             evidence.amount,
@@ -293,17 +296,22 @@ class Budget:
             fingerprint=fingerprint,
         )
 
-    def record_known_receipt(self, turn: BudgetTurn, evidence: ReceiptEvidence) -> BudgetCase:
+    def record_known_receipt(
+        self, turn: BudgetTurn, evidence: ReceiptEvidence, *, fingerprint: str | None = None
+    ) -> BudgetCase:
         self._require_accountant(turn)
         if turn.payment_id is not None:
             raise ValueError("confirm the selected payment instead of creating a receipt")
+        if turn.local_date is not None and evidence.paid_on > turn.local_date:
+            raise ValueError("receipt date cannot be in the future")
         if not evidence.payer_label:
             raise ValueError("identify the payer")
-        if (
-            evidence.recipient_ref
-            and _recipient_key(evidence.recipient_ref) not in self._recipient_refs
-        ):
-            raise RecipientMismatch("receipt destination differs from the space's destination")
+        if evidence.recipient_ref:
+            recipient_key = _recipient_key(evidence.recipient_ref)
+            if recipient_key not in self._recipient_refs:
+                raise RecipientMismatch("receipt destination differs from the space's destination")
+            if recipient_key.startswith("+7"):
+                evidence = replace(evidence, recipient_ref=recipient_key)
         decision = ReceiptDecision(
             ReceiptStatus.CONFIRMED,
             turn.source_ref,
@@ -312,7 +320,9 @@ class Budget:
             evidence.paid_on,
         )
         payment = Payment(self._identifiers.new_id(), evidence.amount, (decision,))
-        return self._repository.record_claim(BudgetCase(payment, turn.actor_id, evidence))
+        return self._repository.record_claim(
+            BudgetCase(payment, turn.actor_id, evidence), fingerprint=fingerprint
+        )
 
     def capabilities(self, turn: BudgetTurn) -> tuple[str, ...]:
         roles = (
@@ -493,6 +503,12 @@ class Budget:
         received_on: date | None = None,
     ) -> BudgetCase:
         self._require_accountant(turn)
+        if (
+            received_on is not None
+            and turn.local_date is not None
+            and received_on > turn.local_date
+        ):
+            raise ValueError("receipt date cannot be in the future")
         decision = ReceiptDecision(
             status, turn.source_ref, turn.actor_id, received_amount, received_on
         )
@@ -539,6 +555,8 @@ class Budget:
         cash_location: str | None = None,
     ) -> Refund:
         self._require_accountant(turn)
+        if turn.local_date is not None and paid_on > turn.local_date:
+            raise ValueError("refund date cannot be in the future")
         return self._repository.record_refund(
             Refund(
                 self._identifiers.new_id(),

@@ -67,7 +67,8 @@ BUDGET_TOOLS = (
     ),
     Tool(
         "record_claim",
-        "Record the reported transfer. Use ISO date and the receipt's actual recipient reference.",
+        "Record the reported transfer. Omit receipt fields when an attachment is present. "
+        "For a text statement supply amount, ISO date and the actual recipient reference.",
         _schema(
             {
                 "amount": _AMOUNT,
@@ -78,7 +79,7 @@ BUDGET_TOOLS = (
                 "currency": _TEXT,
                 "route_id": _TEXT,
             },
-            ["amount", "paid_on"],
+            [],
         ),
     ),
     Tool(
@@ -112,7 +113,8 @@ BUDGET_TOOLS = (
     Tool(
         "record_known_receipt",
         "Record a confirmed incoming transfer reported directly by the accountant. "
-        "Use confirm_receipt if the turn is already bound to a payment.",
+        "Use confirm_receipt if the turn is already bound to a payment. Omit receipt fields "
+        "when there is an attachment. For text supply amount, ISO date and the payer name.",
         _schema(
             {
                 "amount": _AMOUNT,
@@ -122,8 +124,15 @@ BUDGET_TOOLS = (
                 "recipient": _TEXT,
                 "transaction_ref": _TEXT,
             },
-            ["amount", "received_on", "payer_label"],
+            [],
         ),
+    ),
+    Tool(
+        "select_payment",
+        "Bind this turn to a payment by its exact ID explicitly supplied by the accountant "
+        "or selected from backend results. Read the payment and its factual contribution "
+        "positions before confirming, rejecting or allocating a refund.",
+        _schema({"payment_id": _TEXT}, ["payment_id"]),
     ),
     Tool(
         "confirm_receipt",
@@ -282,6 +291,11 @@ def _view(case: BudgetCase) -> dict[str, Json]:
         "payer_label": case.evidence.payer_label,
         "method": "cash" if case.evidence.cash_handover else "transfer",
         "confirmed_amount": payment.cash_amount,
+        "factual_contributions": [
+            {"position": position, "amount": line.amount, "period": line.period.isoformat()}
+            for position, line in enumerate(payment.factual_lines)
+            if line.purpose is Purpose.CONTRIBUTION and line.period is not None
+        ],
         "allocation_state": "proposed" if payment.candidate else "agreed" if lines else "missing",
         "lines": [
             {
@@ -416,7 +430,12 @@ class BudgetBridge:
                     case = self._budget.record_known_receipt(
                         self._turn,
                         _receipt_evidence(data, self._attachment, "received_on"),
+                        fingerprint=self._attachment_fingerprint,
                     )
+                    self._turn = replace(self._turn, payment_id=case.payment.id)
+                case "select_payment":
+                    payment_id = _required_text(data, "payment_id")
+                    case = self._budget.select_accountant_case(self._turn, payment_id)
                     self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "confirm_receipt":
                     case = self._budget.record_receipt_decision(
