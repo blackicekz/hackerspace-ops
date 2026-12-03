@@ -98,3 +98,19 @@ by target period. Users with journal access can request `include_names` in priva
 and in the resident chat. The `read_journal` tool also accepts `month` as YYYY-MM
 to filter by transaction date. Historical free-text
 names are grouped by normalized spelling, without assuming identity across aliases.
+
+### Journal reports
+
+With `HACKERSPACE_BUDGET_ANALYTICS_ENABLED=1`, `report_journal` is available to
+the same audiences as the journal. Pass `start` and exclusive `end` as ISO
+dates, and choose `paid_on` or `target_month`. Target-month boundaries must
+be the first day of a month. The default status is `Факт`. Reports accept a
+purpose and a grouping of `total`, `month`, `purpose` or `expense_article`.
+Expense-article grouping uses expense rows and groups unrecognized article
+labels under their journal purpose.
+
+The result contains totals, group breakdowns, transaction counts and any
+rows with unmapped target periods. Monetary values are returned in integer
+tiyn and as formatted KZT strings. Optional `chart_measure` accepts
+`income_expense`, `income`, `expense`, `net` or `count`. Telegram can attach
+one chart per reply. The chart pipeline sends no rows or PNG bytes to the model.

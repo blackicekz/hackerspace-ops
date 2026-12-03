@@ -7,6 +7,7 @@ from hashlib import sha256
 from typing import Protocol
 
 from hackerspace_backend.application.budget_journal import JournalSnapshot, JournalView
+from hackerspace_backend.application.journal_report import JournalReport, ReportQuery
 from hackerspace_backend.application.ports import IdentifierGenerator
 from hackerspace_backend.domain.budget_expense import Expense, ExpensePurpose
 from hackerspace_backend.domain.budget_payment import (
@@ -350,6 +351,12 @@ class Budget:
             last_30_days=last_30_days,
             month=month,
         )
+
+    def journal_report(self, turn: BudgetTurn, query: ReportQuery) -> JournalReport:
+        self.require_statistics_access(turn)
+        if self._journal is None:
+            raise OSError("journal reader is not configured")
+        return self._journal.report(query)
 
     def require_statistics_access(self, turn: BudgetTurn) -> None:
         if not turn.is_resident and turn.actor_id not in (

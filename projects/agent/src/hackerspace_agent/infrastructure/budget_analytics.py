@@ -1,0 +1,147 @@
+import asyncio
+import logging
+from datetime import date
+from threading import Lock
+
+from hackerspace_backend.adapters.journal_chart import MAX_CHART_GROUPS, ChartMeasure, render_chart
+from hackerspace_backend.application.budget import Budget, BudgetTurn
+from hackerspace_backend.application.journal_report import (
+    DateAxis,
+    ReportAmounts,
+    ReportGroup,
+    ReportQuery,
+    format_kzt,
+)
+
+from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
+from hackerspace_agent.budget_trace import trace
+
+REPORT_TOOL = Tool(
+    "report_journal",
+    "Calculate authoritative financial totals or a chart. Dates are ISO YYYY-MM-DD, "
+    "end exclusive. paid_on is the actual journal date; target_month requires whole months. "
+    "Use purpose for the exact journal category, expense_article to group expenses by article, "
+    "and chart_measure only if the user asks for a chart.",
+    {
+        "type": "object",
+        "properties": {
+            "start": {"type": "string"},
+            "end": {"type": "string"},
+            "axis": {"enum": [item.value for item in DateAxis], "type": "string"},
+            "status": {"enum": ["Факт", "План"], "type": "string"},
+            "purpose": {"type": "string"},
+            "group": {"enum": [item.value for item in ReportGroup], "type": "string"},
+            "chart_measure": {"enum": [item.value for item in ChartMeasure], "type": "string"},
+        },
+        "required": ["start", "end", "axis"],
+        "additionalProperties": False,
+    },
+)
+
+
+def _string(args: dict[str, Json], key: str, default: str = "") -> str:
+    value = args.get(key, default)
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be text")
+    return value
+
+
+def _amounts(value: ReportAmounts) -> dict[str, Json]:
+    return {
+        "income_minor": value.income_minor,
+        "expense_minor": value.expense_minor,
+        "net_minor": value.net_minor,
+        "count": value.count,
+        "income_kzt": format_kzt(value.income_minor),
+        "expense_kzt": format_kzt(value.expense_minor),
+        "net_kzt": format_kzt(value.net_minor),
+    }
+
+
+class BudgetAnalytics:
+    def __init__(self) -> None:
+        self._slot = Lock()
+
+    def new_turn(self) -> "AnalyticsTurn":
+        return AnalyticsTurn(self._slot)
+
+
+class AnalyticsTurn:
+    def __init__(self, slot: Lock) -> None:
+        self._slot = slot
+        self.photo: bytes | None = None
+        self._completed = False
+
+    async def execute(self, budget: Budget, turn: BudgetTurn, call: Call) -> ToolResult:
+        args = call.arguments
+        if self._completed:
+            return ToolResult(Outcome.CLARIFY, {"reason": "use_the_completed_report"})
+        try:
+            query = ReportQuery(
+                date.fromisoformat(_string(args, "start")),
+                date.fromisoformat(_string(args, "end")),
+                DateAxis(_string(args, "axis")),
+                _string(args, "status", "Факт"),
+                _string(args, "purpose") or None,
+                ReportGroup(_string(args, "group", "total")),
+            )
+            chart = _string(args, "chart_measure")
+            measure = ChartMeasure(chart) if chart else None
+            budget.require_statistics_access(turn)
+        except ValueError as error:
+            trace("journal.report_invalid_arguments", level=logging.WARNING, error=error)
+            return ToolResult(Outcome.CLARIFY, {"reason": str(error)})
+        except PermissionError:
+            return ToolResult(Outcome.FORBIDDEN, {})
+
+        def compute() -> tuple[ToolResult, bytes | None]:
+            if not self._slot.acquire(blocking=False):
+                trace("journal.report_busy", level=logging.WARNING)
+                return ToolResult(Outcome.CLARIFY, {"reason": "analytics_busy_retry_later"}), None
+            try:
+                trace("journal.report_start", chart_requested=int(measure is not None))
+                report = budget.journal_report(turn, query)
+                chart_status = "not_requested"
+                photo = None
+                if measure is not None:
+                    if not report.total.count:
+                        chart_status = "empty"
+                    elif len(report.groups) > MAX_CHART_GROUPS:
+                        chart_status = "too_many_groups"
+                    else:
+                        try:
+                            photo = render_chart(report, measure)
+                            chart_status = "ready"
+                        except (OSError, ValueError) as error:
+                            trace("journal.chart_error", level=logging.WARNING, error=error)
+                            chart_status = "unavailable"
+                data: dict[str, Json] = {
+                    "start": query.start.isoformat(),
+                    "end_exclusive": query.end.isoformat(),
+                    "axis": query.axis,
+                    "status": query.status,
+                    "purpose": query.purpose,
+                    "group": query.group,
+                    "unit": "tiyn; 100 tiyn = 1 KZT",
+                    "totals": _amounts(report.total),
+                    "groups": [
+                        {"label": label, **_amounts(amounts)}
+                        for label, amounts in report.groups[:MAX_CHART_GROUPS]
+                    ],
+                    "group_count": len(report.groups),
+                    "unknown_period_rows": report.unknown_period_rows,
+                    "chart": chart_status,
+                }
+                trace("journal.report_ready", rows=report.total.count, chart=chart_status)
+                return ToolResult(Outcome.OK, data), photo
+            except PermissionError:
+                return ToolResult(Outcome.FORBIDDEN, {}), None
+            except (OSError, ValueError, KeyError) as error:
+                trace("journal.report_error", level=logging.WARNING, error=error)
+                return ToolResult(Outcome.CLARIFY, {"reason": "journal_report_unavailable"}), None
+            finally:
+                self._slot.release()
+
+        result, self.photo = await asyncio.to_thread(compute)
+        self._completed = result.outcome is Outcome.OK
+        return result

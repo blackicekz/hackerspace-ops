@@ -1,8 +1,16 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import Decimal
 from threading import Lock
 from time import monotonic
+
+from hackerspace_backend.application.journal_report import (
+    DateAxis,
+    JournalReport,
+    ReportQuery,
+    build_report,
+)
 
 type Cell = str | int | float
 
@@ -11,6 +19,8 @@ type Cell = str | int | float
 class JournalTransaction:
     date: date
     cells: tuple[Cell, ...]
+    exact_amount: Decimal | None = None
+    exact_signed: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +59,14 @@ class JournalView:
                     self._cached = revision, self._clock() + 600, snapshot
                     return snapshot
         raise OSError("journal changed while reading")
+
+    def report(self, query: ReportQuery) -> JournalReport:
+        labels = (
+            self._period_labels()
+            if query.axis is DateAxis.TARGET and self._period_labels is not None
+            else {}
+        )
+        return build_report(self._snapshot().transactions, query, labels)
 
     def contribution_names(self, month: date) -> tuple[str, ...]:
         if month.day != 1:

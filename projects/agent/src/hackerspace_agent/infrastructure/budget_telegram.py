@@ -15,6 +15,7 @@ from telegram import (
     Bot,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InputFile,
     Message,
     MessageEntity,
     ReplyParameters,
@@ -25,6 +26,7 @@ from telegram.error import TelegramError
 
 from hackerspace_agent.budget_loop import BudgetLoop, ChatMessage, Exchange, Json, Outcome, Request
 from hackerspace_agent.budget_trace import correlate, trace
+from hackerspace_agent.infrastructure.budget_analytics import BudgetAnalytics
 from hackerspace_agent.infrastructure.budget_bridge import BudgetBridge
 from hackerspace_agent.infrastructure.budget_group import GroupBudgetBridge
 
@@ -95,6 +97,7 @@ class TelegramBudget:
         accountant_id: int,
         *,
         group_loop: BudgetLoop | None = None,
+        analytics_enabled: bool = False,
     ) -> None:
         self._budget = budget
         self._store = store
@@ -103,6 +106,7 @@ class TelegramBudget:
         self._resident_chat_id = resident_chat_id
         self._accountant_id = accountant_id
         self._group_loop = group_loop
+        self._analytics = BudgetAnalytics() if analytics_enabled else None
 
     async def accept_notice(self, update: Update) -> None:
         message = update.message
@@ -151,6 +155,26 @@ class TelegramBudget:
             return await bot.get_chat_member_count(self._resident_chat_id)
         except TelegramError as error:
             raise OSError(f"Telegram membership lookup failed ({type(error).__name__})") from None
+
+    async def _send_chart(
+        self, message: Message, photo: bytes, text: str, *, quote: bool
+    ) -> tuple[Message, str]:
+        encoded = text.encode("utf-16-le")
+        caption = (
+            text
+            if len(encoded) <= 2000
+            else encoded[:1998].decode("utf-16-le", errors="ignore").rstrip() + "…"
+        )
+        try:
+            reply = await message.reply_photo(
+                InputFile(photo, filename="black-ice-budget.png"), caption=caption, do_quote=quote
+            )
+            trace("telegram.report_photo_delivered")
+            return reply, caption
+        except TelegramError as error:
+            trace("telegram.report_photo_error", level=logging.WARNING, error=error)
+            fallback = f"{caption}\nГрафик не удалось отправить."
+            return await message.reply_text(fallback, do_quote=quote), fallback
 
     async def handle_group(self, update: Update, bot: Bot) -> None:
         message = update.message
@@ -215,25 +239,33 @@ class TelegramBudget:
                 local_date=message.date.astimezone(ZoneInfo("Asia/Almaty")).date(),
             )
             history = tuple(ChatMessage(role, content) for role, content, _ in path)
+            analytics = self._analytics.new_turn() if self._analytics else None
             bridge = GroupBudgetBridge(
                 self._budget,
                 turn,
                 private_url,
                 member_count=lambda: self._member_count(bot),
                 last_contribution_month=path[-1][2] if path else None,
+                analytics=analytics,
             )
             async with _typing(bot, message.chat_id):
                 result = await self._group_loop.run(Request(text, history=history), bridge)
-            reply = await message.reply_text(
-                result.reply, disable_web_page_preview=True, do_quote=True
-            )
+            if analytics and analytics.photo and result.inability is None:
+                reply, delivered_text = await self._send_chart(
+                    message, analytics.photo, result.reply, quote=True
+                )
+            else:
+                delivered_text = result.reply
+                reply = await message.reply_text(
+                    delivered_text, disable_web_page_preview=True, do_quote=True
+                )
             self._store.record_group_exchange(
                 message.chat_id,
                 parent.message_id if parent is not None and path else None,
                 message.message_id,
                 text,
                 reply.message_id,
-                result.reply,
+                delivered_text,
                 contribution_month=_contribution_month(result.exchanges),
             )
             await self.deliver_notifications(bot)
@@ -286,6 +318,7 @@ class TelegramBudget:
             except TelegramError as error:
                 trace("telegram.receipt_download_error", level=logging.WARNING, error=error)
                 receipt, fingerprint = {"status": "unavailable"}, None
+            analytics = self._analytics.new_turn() if self._analytics else None
             bridge = BudgetBridge(
                 self._budget,
                 BudgetTurn(
@@ -296,6 +329,7 @@ class TelegramBudget:
                     message.date.astimezone(ZoneInfo("Asia/Almaty")).date(),
                     f"@{username}" if username else sender.full_name,
                 ),
+                analytics=analytics,
                 attachment=receipt,
                 attachment_fingerprint=fingerprint,
                 member_count=lambda: self._member_count(bot),
@@ -309,21 +343,37 @@ class TelegramBudget:
             trace("telegram.payment_bound", payment=bridge.payment_id)
         await self.deliver_notifications(bot)
         contribution_month = _contribution_month(result.exchanges)
-        chunk_size = 2000 if len(result.reply) > 3000 else 3000
-        for offset in range(0, len(result.reply), chunk_size):
-            chunk = result.reply[offset : offset + chunk_size]
-            reply = await message.reply_text(chunk)
+        if analytics and analytics.photo and result.inability is None:
+            reply, caption = await self._send_chart(
+                message, analytics.photo, result.reply, quote=False
+            )
             self._store.record_chat_message(
                 reply.chat_id,
                 reply.message_id,
                 "assistant",
-                chunk,
+                caption,
                 contribution_month=contribution_month,
             )
             if bridge.payment_id is not None:
                 self._store.bind_message(
                     _reference(reply.chat_id, reply.message_id), bridge.payment_id
                 )
+        else:
+            chunk_size = 2000 if len(result.reply) > 3000 else 3000
+            for offset in range(0, len(result.reply), chunk_size):
+                chunk = result.reply[offset : offset + chunk_size]
+                reply = await message.reply_text(chunk)
+                self._store.record_chat_message(
+                    reply.chat_id,
+                    reply.message_id,
+                    "assistant",
+                    chunk,
+                    contribution_month=contribution_month,
+                )
+                if bridge.payment_id is not None:
+                    self._store.bind_message(
+                        _reference(reply.chat_id, reply.message_id), bridge.payment_id
+                    )
         trace("telegram.reply_delivered", outcome=result.inability or "replied")
         if (
             bridge.payment_id is not None

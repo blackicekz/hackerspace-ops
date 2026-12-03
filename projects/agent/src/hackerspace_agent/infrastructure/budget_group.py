@@ -4,6 +4,7 @@ from hackerspace_backend.application.budget import Budget, BudgetTurn, Inability
 
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
 from hackerspace_agent.budget_trace import trace
+from hackerspace_agent.infrastructure.budget_analytics import AnalyticsTurn
 from hackerspace_agent.infrastructure.budget_statistics import (
     JOURNAL_TOOL,
     MONTHLY_CONTRIBUTIONS_TOOL,
@@ -41,12 +42,14 @@ class GroupBudgetBridge:
         *,
         member_count: MemberCount | None = None,
         last_contribution_month: str | None = None,
+        analytics: AnalyticsTurn | None = None,
     ) -> None:
         self._budget = budget
         self._turn = turn
         self._private_chat_url = private_chat_url
         self._member_count = member_count
         self._last_contribution_month = last_contribution_month
+        self._analytics = analytics
 
     async def read_context(self) -> dict[str, Json]:
         return {
@@ -57,6 +60,8 @@ class GroupBudgetBridge:
         }
 
     async def execute(self, call: Call) -> ToolResult:
+        if call.name == "report_journal" and self._analytics is not None:
+            return await self._analytics.execute(self._budget, self._turn, call)
         if call.name == "read_resident_count":
             return await resident_count(self._budget, self._turn, self._member_count)
         if call.name == "read_monthly_contributions":

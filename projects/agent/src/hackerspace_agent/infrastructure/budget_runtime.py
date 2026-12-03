@@ -14,6 +14,7 @@ from hackerspace_backend.domain.budget_tariff import TariffVersion
 from hackerspace_agent.adapters.budget_codex import CodexBudget
 from hackerspace_agent.adapters.codex_oauth import CodexOAuth
 from hackerspace_agent.budget_loop import BudgetLoop
+from hackerspace_agent.infrastructure.budget_analytics import REPORT_TOOL
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
@@ -82,12 +83,14 @@ def build_budget_components(config: BudgetConfig) -> tuple[Budget, SqliteBudgetS
 
 def build_budget(config: BudgetConfig) -> TelegramBudget:
     service, store, provider = build_budget_components(config)
+    report_tools = (REPORT_TOOL,) if config.analytics_enabled else ()
     return TelegramBudget(
         service,
         store,
-        BudgetLoop(provider, BUDGET_TOOLS),
+        BudgetLoop(provider, (*BUDGET_TOOLS, *report_tools)),
         provider,
         config.resident_chat_id,
         config.accountant_id,
-        group_loop=BudgetLoop(provider, GROUP_TOOLS),
+        group_loop=BudgetLoop(provider, (*GROUP_TOOLS, *report_tools)),
+        analytics_enabled=config.analytics_enabled,
     )

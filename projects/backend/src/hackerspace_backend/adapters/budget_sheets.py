@@ -2,6 +2,7 @@ import hashlib
 import json
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, cast
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -247,13 +248,18 @@ class GoogleSheetsAppendJournal:
             self._post(self._request(":batchUpdate", {"requests": operations}))
 
 
+def _read_journal_values(request: Request) -> dict[str, Any]:
+    with urlopen(request, timeout=30) as response:
+        return dict(json.load(response, parse_float=Decimal))
+
+
 class GoogleSheetsJournalReader:
     def __init__(
         self,
         spreadsheet_id: str,
         access_token: Callable[[], str],
         *,
-        read: Callable[[Request], dict[str, Any]] = _read,
+        read: Callable[[Request], dict[str, Any]] = _read_journal_values,
     ) -> None:
         journal_range = quote("'Движения ДС'!A:I", safe="")
         self._url = (
@@ -270,11 +276,20 @@ class GoogleSheetsJournalReader:
         transactions = []
         balances = []
         for raw in data.get("values", []):
-            cells = tuple((raw + [""] * len(_COLUMNS))[: len(_COLUMNS)])
+            values = (raw + [""] * len(_COLUMNS))[: len(_COLUMNS)]
+            amount, signed = values[3:5]
+            cells = tuple(float(value) if isinstance(value, Decimal) else value for value in values)
             if cells[1] == "Текущий баланс":
                 balances.append(cells[3])
             elif cells[2] in {"Приход", "Расход"}:
-                transactions.append(JournalTransaction(_journal_date(cells[0]), cells))
+                transactions.append(
+                    JournalTransaction(
+                        _journal_date(cells[0]),
+                        cells,
+                        amount if isinstance(amount, Decimal) else None,
+                        signed if isinstance(signed, Decimal) else None,
+                    )
+                )
         if len(balances) != 1 or type(balances[0]) not in (int, float):
             raise ValueError("journal balance is unavailable")
         # Reverse first so entries appended later appear first when dates tie.

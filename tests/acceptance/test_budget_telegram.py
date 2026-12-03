@@ -403,6 +403,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                     TestReceiptReader(),
                     -100123,
                     accountant_id,
+                    analytics_enabled=True,
                 )
 
             first = runtime(

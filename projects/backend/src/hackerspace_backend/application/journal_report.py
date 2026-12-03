@@ -1,0 +1,162 @@
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from enum import StrEnum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from hackerspace_backend.application.budget_journal import JournalTransaction
+
+
+_PURPOSES = frozenset(
+    {
+        "Взнос",
+        "Донат",
+        "Спонсор",
+        "D&D",
+        "Регулярные платежи",
+        "Покупки",
+        "Разовые платежи",
+        "Сдельная оплата",
+    }
+)
+_EXPENSE_ARTICLES = frozenset(
+    {
+        "Аренда",
+        "Коммуналка",
+        "Интернет",
+        "Клининг",
+        "Хознужды",
+        "Мебель",
+        "Оборудование",
+        "Хобби",
+        "Депозит",
+    }
+)
+
+
+class DateAxis(StrEnum):
+    PAID = "paid_on"
+    TARGET = "target_month"
+
+
+class ReportGroup(StrEnum):
+    TOTAL = "total"
+    MONTH = "month"
+    PURPOSE = "purpose"
+    EXPENSE_ARTICLE = "expense_article"
+
+
+@dataclass(frozen=True)
+class ReportQuery:
+    start: date
+    end: date
+    axis: DateAxis
+    status: str = "Факт"
+    purpose: str | None = None
+    group: ReportGroup = ReportGroup.TOTAL
+
+    def __post_init__(self) -> None:
+        if self.start >= self.end:
+            raise ValueError("report start must precede its exclusive end")
+        if self.axis is DateAxis.TARGET and (self.start.day != 1 or self.end.day != 1):
+            raise ValueError("target month boundaries must be first days of months")
+        if self.status not in {"Факт", "План"}:
+            raise ValueError("choose Факт or План")
+        if self.purpose is not None and self.purpose not in _PURPOSES:
+            raise ValueError("choose a journal purpose")
+
+
+@dataclass(frozen=True)
+class ReportAmounts:
+    income_minor: int = 0
+    expense_minor: int = 0
+    count: int = 0
+
+    @property
+    def net_minor(self) -> int:
+        return self.income_minor - self.expense_minor
+
+    def __add__(self, other: "ReportAmounts") -> "ReportAmounts":
+        return ReportAmounts(
+            self.income_minor + other.income_minor,
+            self.expense_minor + other.expense_minor,
+            self.count + other.count,
+        )
+
+
+@dataclass(frozen=True)
+class JournalReport:
+    query: ReportQuery
+    total: ReportAmounts
+    groups: tuple[tuple[str, ReportAmounts], ...]
+    unknown_period_rows: int
+
+
+def format_kzt(value: int) -> str:
+    whole, fraction = divmod(abs(value), 100)
+    sign = "−" if value < 0 else ""
+    decimals = f",{fraction:02d}" if fraction else ""
+    digits = f"{whole:,}".replace(",", " ")
+    return f"{sign}{digits}{decimals}"
+
+
+def _minor_units(value: object) -> int:
+    if not isinstance(value, str | int | float | Decimal) or isinstance(value, bool):
+        raise ValueError("invalid monetary value in journal")
+    try:
+        amount = Decimal(str(value))
+        numerator, denominator = amount.as_integer_ratio()
+    except (InvalidOperation, ValueError, OverflowError) as error:
+        raise ValueError("invalid monetary value in journal") from error
+    minor, remainder = divmod(numerator * 100, denominator)
+    if remainder:
+        raise ValueError("journal amounts must be exact to one tiyn")
+    return minor
+
+
+def build_report(
+    rows: tuple["JournalTransaction", ...], query: ReportQuery, labels: Mapping[date, str]
+) -> JournalReport:
+    months = {label: month for month, label in labels.items()}
+    if query.axis is DateAxis.TARGET and not months:
+        raise ValueError("target period catalog is unavailable")
+    if query.axis is DateAxis.TARGET and len(months) != len(labels):
+        raise ValueError("ambiguous target period labels")
+    groups: dict[str, ReportAmounts] = defaultdict(ReportAmounts)
+    total = ReportAmounts()
+    unknown = 0
+    for row in rows:
+        _, name, direction, amount, signed, label, purpose, status, *_ = row.cells
+        if status != query.status or (query.purpose and purpose != query.purpose):
+            continue
+        if query.group is ReportGroup.EXPENSE_ARTICLE and direction != "Расход":
+            continue
+        period = row.date if query.axis is DateAxis.PAID else months.get(str(label).strip())
+        if period is None:
+            unknown += 1
+            continue
+        if not query.start <= period < query.end:
+            continue
+        actual_amount = _minor_units(row.exact_amount if row.exact_amount is not None else amount)
+        recorded_signed = row.exact_signed if row.exact_signed is not None else signed
+        expected_signed = actual_amount if direction == "Приход" else -actual_amount
+        if recorded_signed != "" and _minor_units(recorded_signed) != expected_signed:
+            raise ValueError("journal amount and signed amount disagree")
+        movement = (
+            ReportAmounts(actual_amount, 0, 1)
+            if direction == "Приход"
+            else ReportAmounts(0, actual_amount, 1)
+        )
+        total += movement
+        category = str(purpose) if purpose in _PURPOSES else "Прочие назначения"
+        if query.group is ReportGroup.MONTH:
+            groups[period.strftime("%Y-%m")] += movement
+        elif query.group is ReportGroup.PURPOSE:
+            groups[category] += movement
+        elif query.group is ReportGroup.EXPENSE_ARTICLE:
+            label = str(name) if name in _EXPENSE_ARTICLES else category
+            groups[label] += movement
+    return JournalReport(query, total, tuple(sorted(groups.items())), unknown)

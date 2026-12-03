@@ -244,6 +244,15 @@ answer without a stored path, start a new thread by mentioning the bot.
 To submit a receipt or report a contribution, the sender uses the bot's
 private chat. Group model answers use the same `/budget_accept` opt-in.
 
+### Budget reports and charts
+
+Set `HACKERSPACE_BUDGET_ANALYTICS_ENABLED=1` for reports in private chat and the
+resident group. Ask for income, expenses, net change or transaction count by
+transaction date or target month. Bar charts can compare income and expenses
+side by side, or show a single measure. Grouping by month, purpose or expense
+article supports up to 12 groups per chart. The report and chart use the same
+cached journal snapshot. Use the balance command for the current cash balance.
+
 ### Budget bot logs
 
 Use `docker compose logs --timestamps bot` and search for the reference in the
@@ -254,6 +263,9 @@ model steps, backend tool outcomes, reply and notification delivery. A
 `backend_outcome`, `model_unavailable`, `permission_denied` and `step_limit`.
 Callback events include the linked payment ID when available. Codex failures
 show the HTTP status, stream event type or a safe exception type and location.
+Follow `journal.report_start`, `journal.report_ready` and
+`telegram.report_photo_delivered` for an analytics request. Report, render and
+photo delivery errors have distinct events under the same message reference.
 
 Trace entries contain Telegram message references and internal payment IDs.
 Keep access to the logs limited to operators. Entries omit message and receipt
