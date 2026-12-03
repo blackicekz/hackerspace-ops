@@ -10,14 +10,12 @@ from pathlib import Path
 from time import sleep
 from urllib.error import HTTPError
 
-from google.auth.exceptions import GoogleAuthError
-from google.auth.transport.requests import Request as GoogleAuthRequest
-from google.oauth2.service_account import Credentials
 from hackerspace_backend.adapters.budget_sheets import (
     GoogleSheetsAppendJournal,
     GoogleSheetsJournal,
 )
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
+from hackerspace_backend.adapters.google_sheets_auth import GoogleSheetsToken
 from hackerspace_backend.application.budget_reports import IncomingReport, project_incoming
 
 _LOG = logging.getLogger(__name__)
@@ -67,7 +65,6 @@ class JournalSync:
                 ValueError,
                 KeyError,
                 sqlite3.OperationalError,
-                GoogleAuthError,
             ) as error:
                 _LOG.warning("Budget journal sync failed (%s). Will retry.", type(error).__name__)
             sleep(interval)
@@ -112,22 +109,12 @@ def main() -> None:
     token_path: Path | None = arguments.access_token_file
     service_account_path: Path | None = arguments.service_account_file
     service_account = (
-        Credentials.from_service_account_file(  # type: ignore[no-untyped-call]
-            str(service_account_path), scopes=["https://www.googleapis.com/auth/spreadsheets"]
-        )
-        if service_account_path is not None
-        else None
+        GoogleSheetsToken(service_account_path) if service_account_path is not None else None
     )
-    google_request = GoogleAuthRequest() if service_account is not None else None
 
     def access_token() -> str:
         if service_account is not None:
-            if not service_account.valid:
-                service_account.refresh(google_request)
-            token = service_account.token
-            if not isinstance(token, str) or not token:
-                raise ValueError("Sheets service account did not return an access token")
-            return token
+            return service_account()
         if token_path is not None:
             return token_path.read_text(encoding="utf-8").strip()
         return os.environ["GOOGLE_SHEETS_ACCESS_TOKEN"]

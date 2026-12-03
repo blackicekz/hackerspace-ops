@@ -221,8 +221,10 @@ looks up privileges using `--actor-id` and treats other actors as guests.
 
 ### Journal screen
 
-Set `HACKERSPACE_BUDGET_SHEET_ID` to the spreadsheet ID and
-`HACKERSPACE_SHEETS_ACCESS_TOKEN_FILE` to the readable OAuth token file. The bot
+The `compose.sheets.yaml` override also configures the bot to read the same
+journal with a read-only Sheets OAuth scope. For a standalone bot, set
+`HACKERSPACE_BUDGET_SHEET_ID` and either `HACKERSPACE_SHEETS_SERVICE_ACCOUNT_FILE`
+or `HACKERSPACE_SHEETS_ACCESS_TOKEN_FILE`. The bot
 and journal exporter should use the same SQLite database so completed writes
 invalidate the reader's ten-minute cache across processes. Changes made
 outside the exporter become visible on the next refresh. The journal screen

@@ -1,4 +1,14 @@
 services:
+  bot:
+    environment:
+      HACKERSPACE_BUDGET_SHEET_ID: ${HACKERSPACE_BUDGET_EXPORT_SHEET_ID:?set the budget spreadsheet ID}
+      HACKERSPACE_SHEETS_SERVICE_ACCOUNT_FILE: /run/google-service-account.json
+    volumes:
+      - type: bind
+        source: ${HACKERSPACE_GOOGLE_SERVICE_ACCOUNT_FILE:?set the external service account file}
+        target: /run/google-service-account.json
+        read_only: true
+
   budget-exporter:
     build:
       context: .
