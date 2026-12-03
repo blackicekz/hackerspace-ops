@@ -8,6 +8,7 @@ from hackerspace_backend.application.budget import (
     InabilityReason,
     ReceiptEvidence,
 )
+from hackerspace_backend.domain.budget_expense import ExpensePurpose
 from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, ReceiptStatus
 from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLimit, RefundLine
 
@@ -142,6 +143,25 @@ BUDGET_TOOLS = (
         ),
     ),
     Tool("mark_not_received", "Record the accountant's explicit nonreceipt.", _schema({}, [])),
+    Tool(
+        "record_expense",
+        "Record a completed expense reported by the accountant. For rent, utilities, internet, "
+        "cleaning and supplies use Аренда, Коммуналка, Интернет, Клининг or Хознужды. "
+        "For purchases use Мебель, Оборудование or Хобби. Use Депозит or a specific article "
+        "for other one-off payments. For supplies, purchases and one-off payments include "
+        "a comment. Use ISO dates and a first-of-month target period.",
+        _schema(
+            {
+                "amount": _AMOUNT,
+                "paid_on": _TEXT,
+                "target_month": _TEXT,
+                "article": _TEXT,
+                "purpose": {"type": "string", "enum": [item.value for item in ExpensePurpose]},
+                "comment": _TEXT,
+            },
+            ["amount", "paid_on", "target_month", "article", "purpose"],
+        ),
+    ),
     Tool(
         "record_refund",
         "Record only a refund the accountant says was actually paid. Return its reference.",
@@ -443,6 +463,24 @@ class BudgetBridge:
                 case "mark_not_received":
                     case = self._budget.record_receipt_decision(
                         self._turn, ReceiptStatus.NOT_RECEIVED
+                    )
+                case "record_expense":
+                    expense = self._budget.record_expense(
+                        self._turn,
+                        paid_on=date.fromisoformat(_required_text(data, "paid_on")),
+                        target_month=date.fromisoformat(_required_text(data, "target_month")),
+                        amount=_amount(data),
+                        article=_required_text(data, "article"),
+                        purpose=ExpensePurpose(_required_text(data, "purpose")),
+                        comment=_text(data, "comment") or "",
+                    )
+                    return ToolResult(
+                        Outcome.OK,
+                        {
+                            "expense_id": expense.id,
+                            "status": "Факт",
+                            "amount_kzt": expense.amount,
+                        },
                     )
                 case "record_refund":
                     refund = self._budget.record_refund(

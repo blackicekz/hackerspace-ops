@@ -87,6 +87,7 @@ def main() -> None:
                 for month, label in catalog["period_labels"].items()
             },
             refunds=refunds,
+            expenses=store.expense_snapshot(),
             include_plan=arguments.append_journal,
         )
 

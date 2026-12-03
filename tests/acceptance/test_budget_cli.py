@@ -183,3 +183,64 @@ class BudgetCliTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(PermissionError):
                 service.confirm_receipts(BudgetTurn(601, "not-accountant", True), (late,))
             self.assertEqual(0, store.get(late).payment.cash_amount)
+
+    async def test_accountant_expense_is_factual_and_exported_with_negative_total(self) -> None:
+        from hackerspace_backend.application.budget_reports import project_incoming
+
+        month = date(2026, 12, 1)
+        paid = date(2026, 12, 3)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "expense.sqlite"
+            store = SqliteBudgetStore(path)
+            service = Budget(
+                store, UuidIdentifierGenerator(), store, BudgetRoles(502, 503, 504), frozenset()
+            )
+            args: dict[str, Json] = {
+                "amount": 3_800,
+                "paid_on": paid.isoformat(),
+                "target_month": month.isoformat(),
+                "article": "Хознужды",
+                "purpose": "Регулярные платежи",
+                "comment": "Вода",
+            }
+
+            async def submit(turn: BudgetTurn) -> dict[str, Json]:
+                model = ScriptedModel(Call("record_expense", args, "expense"), Reply("Учтено"))
+                return await run_turn(
+                    service,
+                    BudgetLoop(model, BUDGET_TOOLS),
+                    FixtureReceipt(),
+                    turn,
+                    "Заплатил 3800 тенге за воду в декабре",
+                    None,
+                )
+
+            denied = await submit(BudgetTurn(601, "unprivileged", True, local_date=paid))
+            self.assertEqual(Outcome.FORBIDDEN, denied["inability"])
+            self.assertEqual((), store.expense_snapshot())
+            accountant = BudgetTurn(502, "expense-message", local_date=paid)
+            for _ in range(2):
+                result = await submit(accountant)
+                self.assertIsNone(result["inability"])
+            snapshot = SqliteBudgetStore(path).expense_snapshot()
+            self.assertEqual(1, len(snapshot))
+            report = project_incoming(
+                (), counterparties={}, period_labels={month: "22Декабрь"}, expenses=snapshot
+            )
+            self.assertEqual(-3_800, report.net_cash_movement)
+            self.assertEqual((), report.planned_rows)
+            (row,) = report.factual_rows
+            self.assertEqual(
+                (
+                    "03.12.2026",
+                    "Хознужды",
+                    "Расход",
+                    3_800,
+                    -3_800,
+                    "22Декабрь",
+                    "Регулярные платежи",
+                    "Факт",
+                    "Вода",
+                ),
+                row.cells(),
+            )

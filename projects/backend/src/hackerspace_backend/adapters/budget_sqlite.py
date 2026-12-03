@@ -14,6 +14,7 @@ from hackerspace_backend.application.budget import (
     IntermediaryTransfer,
     ReceiptEvidence,
 )
+from hackerspace_backend.domain.budget_expense import Expense, ExpensePurpose
 from hackerspace_backend.domain.budget_payment import (
     AllocationLine,
     Payment,
@@ -124,6 +125,16 @@ CREATE TABLE IF NOT EXISTS budget_accountant_card (
 CREATE TABLE IF NOT EXISTS budget_message_binding (
     message_ref TEXT PRIMARY KEY,
     case_id TEXT NOT NULL REFERENCES budget_case(id)
+);
+CREATE TABLE IF NOT EXISTS budget_expense (
+    id TEXT PRIMARY KEY,
+    source_ref TEXT NOT NULL UNIQUE,
+    paid_on TEXT NOT NULL,
+    target_month TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    article TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    comment TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS budget_refund (
     id TEXT PRIMARY KEY,
@@ -431,6 +442,52 @@ class SqliteBudgetStore:
             if after != before:
                 self._write_payment(connection, after.payment)
             return after
+
+    def record_expense(self, expense: Expense) -> Expense:
+        with self._connection(write=True) as connection:
+            existing = connection.execute(
+                "SELECT * FROM budget_expense WHERE source_ref = ?", (expense.source_ref,)
+            ).fetchone()
+            if existing is not None:
+                stored = self._expense_from_row(existing)
+                if stored != replace(expense, id=stored.id):
+                    raise ValueError("this source already records a different expense")
+                return stored
+            connection.execute(
+                "INSERT INTO budget_expense VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    expense.id,
+                    expense.source_ref,
+                    expense.paid_on.isoformat(),
+                    expense.target_month.isoformat(),
+                    expense.amount,
+                    expense.article,
+                    expense.purpose,
+                    expense.comment,
+                ),
+            )
+            return expense
+
+    def expense_snapshot(self) -> tuple[Expense, ...]:
+        with self._connection() as connection:
+            return tuple(
+                self._expense_from_row(row)
+                for row in connection.execute("SELECT * FROM budget_expense ORDER BY rowid")
+            )
+
+    @staticmethod
+    def _expense_from_row(row: tuple[str, str, str, str, int, str, str, str]) -> Expense:
+        expense_id, source, paid_on, month, amount, article, purpose, comment = row
+        return Expense(
+            expense_id,
+            source,
+            date.fromisoformat(paid_on),
+            date.fromisoformat(month),
+            amount,
+            article,
+            ExpensePurpose(purpose),
+            comment,
+        )
 
     def record_refund(self, refund: Refund) -> Refund:
         with self._connection(write=True) as connection:

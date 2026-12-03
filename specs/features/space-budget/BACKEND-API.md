@@ -56,3 +56,12 @@ The backend accepts concrete payment IDs, applies the accountant's decision
 per payment, and reports each result. It uses the recorded amount and date for
 items confirmed as reported. Confirmation affects cash once per receipt.
 Allocation agreement remains a separate operation.
+
+## Ordinary expenses
+
+The accountant can record an actual expense with its payment date, target month,
+amount, article and category. Supplies, purchases and one-off payments also need
+a short explanation. The expense is immediately factual in the backend. The
+journal exporter publishes it as «Расход / Факт» on its next successful cycle.
+The cash movement has a negative sign. Replaying the same source does not create
+another expense.

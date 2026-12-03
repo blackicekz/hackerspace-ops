@@ -490,7 +490,7 @@ class BudgetApiTest(unittest.TestCase):
             self.store.snapshot(), counterparties={}, period_labels={month: "22Декабрь"}
         )
         (row,) = report.factual_rows
-        self.assertEqual("Guest donor", row.counterparty)
+        self.assertEqual("Guest donor", row.cells()[1])
         self.assertEqual("Flood cleanup", row.comment)
         self.assertEqual({(month, Purpose.DONATION): 8_000}, report.period_totals())
         self.assertEqual(8_000, report.net_cash_movement)

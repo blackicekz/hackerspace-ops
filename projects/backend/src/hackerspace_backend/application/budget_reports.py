@@ -4,6 +4,7 @@ from datetime import date
 from typing import Literal
 
 from hackerspace_backend.application.budget import BudgetCase
+from hackerspace_backend.domain.budget_expense import Expense, ExpensePurpose
 from hackerspace_backend.domain.budget_payment import Purpose, ReceiptStatus
 from hackerspace_backend.domain.budget_refund import AllocatedRefund, ContributionSource
 
@@ -36,22 +37,52 @@ class IncomingJournalRow:
 
 
 @dataclass(frozen=True)
+class ExpenseJournalRow:
+    case_id: str
+    position: int
+    target_month: date
+    purpose: ExpensePurpose
+    amount: int
+    paid_on: date
+    article: str
+    period_label: str
+    comment: str
+    status: Literal["Факт"] = "Факт"
+
+    def cells(self) -> tuple[str | int, ...]:
+        return (
+            self.paid_on.strftime("%d.%m.%Y"),
+            self.article,
+            "Расход",
+            self.amount,
+            -self.amount,
+            self.period_label,
+            self.purpose.value,
+            self.status,
+            self.comment,
+        )
+
+
+@dataclass(frozen=True)
 class IncomingReport:
     claimed_amount: int
     confirmed_amount: int
     confirmed_unallocated: int
     planned_rows: tuple[IncomingJournalRow, ...]
-    factual_rows: tuple[IncomingJournalRow, ...]
+    factual_rows: tuple[IncomingJournalRow | ExpenseJournalRow, ...]
     refunded_amount: int
     rejected_cases: frozenset[str] = frozenset()
+    expense_amount: int = 0
 
     @property
     def net_cash_movement(self) -> int:
-        return self.confirmed_amount - self.refunded_amount
+        return self.confirmed_amount - self.refunded_amount - self.expense_amount
 
     def period_totals(self) -> dict[tuple[date, Purpose], int]:
         totals: dict[tuple[date, Purpose], int] = {}
         for row in self.factual_rows:
+            if isinstance(row, ExpenseJournalRow):
+                continue
             key = row.target_month, row.purpose
             totals[key] = totals.get(key, 0) + row.amount
         return totals
@@ -64,6 +95,7 @@ def project_incoming(
     period_labels: Mapping[date, str],
     refunds: Iterable[AllocatedRefund] = (),
     include_plan: bool = True,
+    expenses: Iterable[Expense] = (),
 ) -> IncomingReport:
     """Build the incoming view from one consistent snapshot of budget cases."""
     planned_rows = []
@@ -136,12 +168,27 @@ def project_incoming(
                     comment="",
                 )
             )
+    expense_rows = tuple(
+        ExpenseJournalRow(
+            item.id,
+            0,
+            item.target_month,
+            item.purpose,
+            item.amount,
+            item.paid_on,
+            item.article,
+            period_labels[item.target_month],
+            item.comment,
+        )
+        for item in expenses
+    )
     return IncomingReport(
         claimed_amount,
         confirmed_amount,
         confirmed_unallocated,
         tuple(planned_rows),
-        tuple(factual_rows),
+        (*factual_rows, *expense_rows),
         refunded_amount,
         frozenset(rejected_cases),
+        sum(row.amount for row in expense_rows),
     )

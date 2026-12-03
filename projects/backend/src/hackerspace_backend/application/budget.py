@@ -7,6 +7,7 @@ from typing import Protocol
 
 from hackerspace_backend.application.budget_journal import JournalSnapshot, JournalView
 from hackerspace_backend.application.ports import IdentifierGenerator
+from hackerspace_backend.domain.budget_expense import Expense, ExpensePurpose
 from hackerspace_backend.domain.budget_payment import (
     AllocationLine,
     Payment,
@@ -125,6 +126,8 @@ class BudgetRepository(Protocol):
     def record_claim(
         self, case: BudgetCase, *, route_id: str | None = None, fingerprint: str | None = None
     ) -> BudgetCase: ...
+
+    def record_expense(self, expense: Expense) -> Expense: ...
 
     def record_refund(self, refund: Refund) -> Refund: ...
 
@@ -483,6 +486,33 @@ class Budget:
             return replace(case, payment=case.payment.decide(decision))
 
         return self._repository.update(self._bound_id(turn), change)
+
+    def record_expense(
+        self,
+        turn: BudgetTurn,
+        *,
+        paid_on: date,
+        target_month: date,
+        amount: int,
+        article: str,
+        purpose: ExpensePurpose,
+        comment: str = "",
+    ) -> Expense:
+        self._require_accountant(turn)
+        if turn.local_date is not None and paid_on > turn.local_date:
+            raise ValueError("expense date cannot be in the future")
+        return self._repository.record_expense(
+            Expense(
+                self._identifiers.new_id(),
+                turn.source_ref,
+                paid_on,
+                target_month,
+                amount,
+                article,
+                purpose,
+                comment,
+            )
+        )
 
     def record_refund(
         self,
