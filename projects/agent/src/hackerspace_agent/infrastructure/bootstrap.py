@@ -52,7 +52,17 @@ def build_application(
         if message.chat.type == "private" or message.chat_id == test_chat_id:
             await message.reply_text(RESOURCES_SCREEN, disable_web_page_preview=True)
 
+    async def show_my_id(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.message
+        if message is None or message.from_user is None or message.from_user.is_bot:
+            return
+        if message.chat.type == "private":
+            await message.reply_text(f"Ваш Telegram ID: {message.from_user.id}")
+        elif message.chat.type in {"group", "supergroup"}:
+            await message.reply_text(f"ID этого чата: {message.chat_id}")
+
     application.add_handler(CommandHandler(["start", "help"], handle))
+    application.add_handler(CommandHandler("getmyid", show_my_id))
     application.add_handler(CommandHandler("resources", show_resources))
     if budget is not None:
 
