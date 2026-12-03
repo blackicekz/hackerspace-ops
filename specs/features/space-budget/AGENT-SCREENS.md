@@ -40,3 +40,7 @@ Dialogue model instructions start with the shared Black Ice house-spirit persona
 followed by the static resources screen and the operational instructions. Receipt
 extraction uses its own instructions. The house spirit normally replies in one
 or two short sentences and uses occasional jokes grounded in the conversation.
+
+In both private chat and the resident group, the house spirit briefly directs
+general questions unrelated to Black Ice to ChatGPT or Claude. This is an
+ordinary reply without a tool call or an administrator notification.
