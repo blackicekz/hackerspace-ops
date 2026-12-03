@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -8,11 +9,12 @@ from uuid import uuid4
 from hackerspace_agent.budget_loop import BudgetLoop, Call, Json, Reply, Unsupported
 from hackerspace_agent.infrastructure.bootstrap import build_application
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
-from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
+from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget, _typing
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn, ReceiptEvidence
 from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose
 from telegram import Bot, Message, Update
+from telegram.constants import ChatAction
 from telegram.error import TelegramError
 
 from .test_budget_loop import ScriptedModel
@@ -55,6 +57,26 @@ def private_update(
 
 
 class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
+    async def test_typing_pulses_during_work_and_stops_on_exit(self) -> None:
+        bot = AsyncMock(spec=Bot)
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def send_action(chat_id: int, action: ChatAction) -> bool:
+            started.set()
+            try:
+                await asyncio.Future[None]()
+            finally:
+                stopped.set()
+            return True
+
+        bot.send_chat_action.side_effect = send_action
+        async with _typing(bot, 201):
+            await asyncio.wait_for(started.wait(), timeout=1)
+            self.assertFalse(stopped.is_set())
+        self.assertTrue(stopped.is_set())
+        bot.send_chat_action.assert_awaited_once_with(201, ChatAction.TYPING)
+
     async def test_reply_resumes_case_after_reopen_and_delivers_refusal(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "budget.sqlite"

@@ -1,4 +1,7 @@
+import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from hashlib import sha256
 from typing import Protocol
 from zoneinfo import ZoneInfo
@@ -14,6 +17,7 @@ from telegram import (
     ReplyParameters,
     Update,
 )
+from telegram.constants import ChatAction
 from telegram.error import TelegramError
 
 from hackerspace_agent.budget_loop import BudgetLoop, Json, Outcome, Request
@@ -25,6 +29,24 @@ _NOTICE = (
     "Сведения о платежах сохраняются в журнале спейса. "
     "Если согласны, отправьте /budget_accept, затем пришлите сообщение или чек."
 )
+
+
+@asynccontextmanager
+async def _typing(bot: Bot, chat_id: int) -> AsyncIterator[None]:
+    async def pulse() -> None:
+        while True:
+            try:
+                await bot.send_chat_action(chat_id, ChatAction.TYPING)
+            except TelegramError:
+                _LOG.debug("Telegram typing indicator was unavailable")
+            await asyncio.sleep(4)
+
+    task = asyncio.create_task(pulse())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 class ReceiptReader(Protocol):
@@ -125,26 +147,27 @@ class TelegramBudget:
             _LOG.info("Resident chat membership lookup was unavailable")
             resident = False
 
-        try:
-            receipt, fingerprint = await self._extract(message, bot)
-        except TelegramError:
-            receipt, fingerprint = {"status": "unavailable"}, None
-        bridge = BudgetBridge(
-            self._budget,
-            BudgetTurn(
-                sender.id,
-                source,
-                resident,
-                target,
-                message.date.astimezone(ZoneInfo("Asia/Almaty")).date(),
-                f"@{username}" if username else sender.full_name,
-            ),
-            attachment=receipt,
-            attachment_fingerprint=fingerprint,
-        )
-        result = await self._loop.run(
-            Request(message.text or message.caption or "", receipt), bridge
-        )
+        async with _typing(bot, message.chat_id):
+            try:
+                receipt, fingerprint = await self._extract(message, bot)
+            except TelegramError:
+                receipt, fingerprint = {"status": "unavailable"}, None
+            bridge = BudgetBridge(
+                self._budget,
+                BudgetTurn(
+                    sender.id,
+                    source,
+                    resident,
+                    target,
+                    message.date.astimezone(ZoneInfo("Asia/Almaty")).date(),
+                    f"@{username}" if username else sender.full_name,
+                ),
+                attachment=receipt,
+                attachment_fingerprint=fingerprint,
+            )
+            result = await self._loop.run(
+                Request(message.text or message.caption or "", receipt), bridge
+            )
         if bridge.payment_id is not None:
             self._store.bind_message(source, bridge.payment_id)
         await self.deliver_notifications(bot)
