@@ -7,7 +7,7 @@ from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import Budget, BudgetRoles
 from hackerspace_backend.domain.budget_tariff import TariffVersion
 
-from hackerspace_agent.adapters.budget_openai import OpenAIBudget
+from hackerspace_agent.adapters.budget_codex import CodexBudget
 from hackerspace_agent.budget_loop import BudgetLoop
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
@@ -40,7 +40,7 @@ def build_budget(config: BudgetConfig) -> TelegramBudget:
         )
     except (ValueError, TypeError, KeyError) as error:
         raise ConfigurationError("Invalid HACKERSPACE_BUDGET_TARIFFS") from error
-    provider = OpenAIBudget(config.api_key, config.model)
+    provider = CodexBudget(config.model)
     return TelegramBudget(
         service,
         store,

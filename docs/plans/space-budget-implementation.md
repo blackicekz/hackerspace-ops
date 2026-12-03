@@ -104,7 +104,7 @@ The earlier execution checkpoint records the design phase. B12/A09 now runs
 through the Telegram handler, agent loop, budget API and a temporary SQLite
 database using scripted model responses. The live provider evaluation reads the
 same versioned fixture and checks both the first clarification and the final
-financial state. That evaluation still needs a configured model and API key.
+financial state. That evaluation uses a host with Codex CLI signed in to ChatGPT. The live run is deferred.
 The Sheets synchronization currently has offline request and retry tests. A
 dedicated external test tab has yet to be verified.
 

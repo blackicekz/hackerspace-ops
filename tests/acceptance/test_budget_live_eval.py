@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from hackerspace_agent.adapters.budget_openai import OpenAIBudget
+from hackerspace_agent.adapters.budget_codex import CodexBudget
 from hackerspace_agent.budget_loop import BudgetLoop, Request
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS, BudgetBridge
 from hackerspace_agent.infrastructure.budget_runtime import UuidIdentifierGenerator
@@ -21,10 +21,7 @@ _FIXTURE = Path(__file__).parents[1] / "fixtures/space-budget/mixed-contribution
 @unittest.skipUnless(os.getenv("HACKERSPACE_RUN_BUDGET_LIVE_EVAL") == "1", "live eval is opt-in")
 class BudgetLiveEval(unittest.IsolatedAsyncioTestCase):
     async def test_mixed_contribution_b12_a09(self) -> None:
-        api_key = os.getenv("OPENAI_API_KEY")
         model = os.getenv("HACKERSPACE_BUDGET_MODEL")
-        if not api_key or not model:
-            self.fail("Set OPENAI_API_KEY and HACKERSPACE_BUDGET_MODEL to run the live evaluation.")
 
         fixture = json.loads(_FIXTURE.read_text(encoding="utf-8"))
         steps = fixture["steps"]
@@ -38,7 +35,7 @@ class BudgetLiveEval(unittest.IsolatedAsyncioTestCase):
             TariffVersion(f"tariff-{index}", name, amount, date(2026, 11, 1))
             for index, (name, amount) in enumerate(fixture["setup"]["tariffs_kzt"].items())
         )
-        loop = BudgetLoop(OpenAIBudget(api_key, model), BUDGET_TOOLS)
+        loop = BudgetLoop(CodexBudget(model), BUDGET_TOOLS)
 
         with TemporaryDirectory() as directory:
             database = Path(directory) / "budget.sqlite"

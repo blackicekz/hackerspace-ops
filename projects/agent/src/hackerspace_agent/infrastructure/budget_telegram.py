@@ -14,7 +14,7 @@ from hackerspace_agent.infrastructure.budget_bridge import BudgetBridge
 
 _LOG = logging.getLogger(__name__)
 _NOTICE = (
-    "Для учёта бюджета бот передаёт текст и приложенные квитанции в OpenAI. "
+    "Для учёта бюджета бот передаёт текст и приложенные квитанции в OpenAI Codex. "
     "Сведения о платежах сохраняются в журнале спейса. "
     "Если согласны, отправьте /budget_accept, затем пришлите сообщение или чек."
 )

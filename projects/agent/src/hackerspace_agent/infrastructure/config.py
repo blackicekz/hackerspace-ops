@@ -45,8 +45,7 @@ class BudgetConfig:
     resident_chat_id: int
     recipient_refs: frozenset[str]
     sqlite_path: str
-    api_key: str
-    model: str
+    model: str | None
     tariffs_json: str = "[]"
 
 
@@ -71,7 +70,6 @@ def load_budget_config(env: Mapping[str, str] | None = None) -> BudgetConfig | N
         resident_chat_id=_require_int(source, "HACKERSPACE_RESIDENT_CHAT_ID"),
         recipient_refs=recipient_refs,
         sqlite_path=_require(source, "HACKERSPACE_BUDGET_DB"),
-        api_key=_require(source, "OPENAI_API_KEY"),
-        model=_require(source, "HACKERSPACE_BUDGET_MODEL"),
+        model=source.get("HACKERSPACE_BUDGET_MODEL") or None,
         tariffs_json=source.get("HACKERSPACE_BUDGET_TARIFFS", "[]"),
     )

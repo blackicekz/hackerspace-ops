@@ -113,9 +113,14 @@ administrator of that chat for membership lookups. Set
 `HACKERSPACE_BUDGET_RECIPIENTS` to the comma-separated references that identify
 the space as the recipient on supported receipts.
 
-Set `OPENAI_API_KEY` and `HACKERSPACE_BUDGET_MODEL` to use a model that supports
-tool calls, image input and PDF input. In private chat the bot explains how it
-processes payment messages and attachments. Participants can activate that
+The budget agent uses Codex CLI with ChatGPT OAuth. Install `codex` and
+`pdftoppm` on the bot host and run `codex login` as the account that runs
+the bot. Check the session with `codex login status`. You can set
+`HACKERSPACE_BUDGET_MODEL` to an available model or leave it blank to use
+the CLI default. Run the budget bot on this host with both Python packages
+installed. The default Compose image does not include the Codex CLI.
+In private chat the bot explains how it processes payment messages and attachments.
+Participants can activate that
 workflow with `/budget_accept`. The accountant and administrator need to start
 a private chat with the bot to receive payment cards and alerts. The accountant
 can reply to a payment card to confirm receipt or mark the payment as missing.
