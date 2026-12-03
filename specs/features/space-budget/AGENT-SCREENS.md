@@ -11,7 +11,7 @@ and operations apply to the current actor and request.
 | Unable to fulfill | Backend or runtime reason and a concise case or message reference | Tell the requester the limitation and send an admin notification through the configured path. A normal clarification for a supported action stays in the conversation |
 
 The agent handles each turn with fresh context. Case state needed to resume a payment
-belongs to the backend. Profiles, preferences, speaking style and agent-owned persistent
+belongs to the backend. User profiles, per-user preferences and agent-owned persistent
 memory are outside this version. Role IDs and designated resident chat ID are deployment
 configuration. Residency comes from current Telegram membership in that chat. The backend
 enforces eligibility and owns all financial and role-specific decisions.
@@ -33,3 +33,10 @@ The static Black Ice directory lists the budget spreadsheet, Telegram channel,
 street address and the directions post. It also tells users that current events
 are not yet available in the bot and will be added soon. The directory is
 available via `/resources` and the agent's `show_resources` tool.
+
+## Persona
+
+Dialogue model instructions start with the shared Black Ice house-spirit persona,
+followed by the static resources screen and the operational instructions. Receipt
+extraction uses its own instructions. The house spirit normally replies in one
+or two short sentences and uses occasional jokes grounded in the conversation.

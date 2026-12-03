@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from hackerspace_agent.adapters.budget_openai import (
-    _INSTRUCTIONS,
+    DIALOGUE_INSTRUCTIONS,
     OpenAIBudget,
     _items,
     _object,
@@ -53,23 +53,25 @@ class CodexBudget:
         tools: tuple[Tool, ...],
         exchanges: tuple[Exchange, ...],
     ) -> Call | Reply | Unsupported:
-        prompt = (
-            f"{_INSTRUCTIONS}\n"
+        instructions = (
+            f"{DIALOGUE_INSTRUCTIONS}\n"
             "Return exactly one action. Use the tool definitions below and return arguments_json "
             "as a serialized JSON object. For unsupported operations return kind=unsupported. "
-            "Do not run shell commands or use any Codex tools.\n"
-            + json.dumps(
-                {
-                    "request": asdict(request),
-                    "context": context,
-                    "available_tools": [asdict(tool) for tool in tools],
-                    "tool_exchanges": [asdict(exchange) for exchange in exchanges],
-                },
-                ensure_ascii=False,
-            )
+            "Do not run shell commands or use any Codex tools."
+        )
+        prompt = json.dumps(
+            {
+                "request": asdict(request),
+                "context": context,
+                "available_tools": [asdict(tool) for tool in tools],
+                "tool_exchanges": [asdict(exchange) for exchange in exchanges],
+            },
+            ensure_ascii=False,
         )
         try:
-            action = await asyncio.to_thread(self._structured, prompt, _ACTION_FIELDS)
+            action = await asyncio.to_thread(
+                self._structured, prompt, _ACTION_FIELDS, instructions=instructions
+            )
             match action["kind"]:
                 case "reply":
                     return Reply(_text(action["reply"]))
@@ -87,7 +89,12 @@ class CodexBudget:
             raise ModelUnavailable("Codex action was unavailable") from error
 
     def _structured(
-        self, prompt: str, fields: dict[str, Json], images: tuple[Path, ...] = ()
+        self,
+        prompt: str,
+        fields: dict[str, Json],
+        images: tuple[Path, ...] = (),
+        *,
+        instructions: str = "Extract structured receipt facts.",
     ) -> dict[str, Json]:
         inputs: list[Json] = [{"type": "input_text", "text": prompt}]
         for path in images:
@@ -103,7 +110,7 @@ class CodexBudget:
         result = self._respond(
             {
                 "model": self._model,
-                "instructions": "Return one structured result for the budget service.",
+                "instructions": instructions,
                 "input": [{"role": "user", "content": inputs}],
                 "text": {
                     "format": {

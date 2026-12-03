@@ -7,7 +7,9 @@ from urllib.request import Request as HttpRequest
 
 from hackerspace_agent.adapters.budget_codex import CodexBudget
 from hackerspace_agent.adapters.codex_oauth import CodexOAuth
-from hackerspace_agent.budget_loop import Call, Exchange, Outcome, Reply, Request, ToolResult
+from hackerspace_agent.budget_loop import Call, Exchange, Json, Outcome, Reply, Request, ToolResult
+from hackerspace_agent.persona import PERSONA_SCREEN
+from hackerspace_agent.resources import RESOURCES_SCREEN
 
 
 class BudgetCodexTest(unittest.IsolatedAsyncioTestCase):
@@ -66,4 +68,31 @@ class BudgetCodexTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("Bearer new-access", requests[-1].get_header("Authorization"))
             self.assertEqual("test-account", requests[-1].get_header("Chatgpt-account-id"))
             self.assertIn("clarify", str(requests[-1].data))
+            raw = requests[-1].data
+            assert isinstance(raw, bytes)
+            payload = json.loads(raw)
+            self.assertTrue(
+                payload["instructions"].startswith(f"{PERSONA_SCREEN}\n{RESOURCES_SCREEN}")
+            )
+            first_input = payload["input"][0]["content"][0]["text"]
+            self.assertNotIn(PERSONA_SCREEN, first_input)
+            self.assertEqual("Синтетическое сообщение", json.loads(first_input)["request"]["text"])
             self.assertEqual("new-refresh", json.loads(cache.read_text())["refresh"])
+
+    async def test_receipt_extraction_has_neutral_instructions(self) -> None:
+        def respond(payload: dict[str, Json]) -> dict[str, Json]:
+            self.assertEqual("Extract structured receipt facts.", payload["instructions"])
+            self.assertNotIn("Чёрный Лёд", json.dumps(payload, ensure_ascii=False))
+            return {
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {"type": "output_text", "text": '{"amount":"25000"}'},
+                        ],
+                    }
+                ]
+            }
+
+        provider = CodexBudget("test-model", respond)
+        self.assertEqual({"amount": "25000"}, await provider.extract(b"synthetic", "image/png"))

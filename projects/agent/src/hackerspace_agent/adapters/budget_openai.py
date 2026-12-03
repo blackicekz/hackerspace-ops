@@ -16,9 +16,12 @@ from hackerspace_agent.budget_loop import (
     Tool,
     Unsupported,
 )
+from hackerspace_agent.persona import PERSONA_SCREEN
+from hackerspace_agent.resources import RESOURCES_SCREEN
 
 _ENDPOINT = "https://api.openai.com/v1/responses"
-_INSTRUCTIONS = (
+DIALOGUE_INSTRUCTIONS = (
+    f"{PERSONA_SCREEN}\n{RESOURCES_SCREEN}\n\n"
     "Help the hackerspace record contributions and donations in Russian. "
     "Use the backend for every operation and reflect its actual result. "
     "Ask for missing details and do not infer amounts, purposes or periods. "
@@ -144,7 +147,7 @@ class OpenAIBudget:
         )
         output = await self._output(
             {
-                "instructions": _INSTRUCTIONS,
+                "instructions": DIALOGUE_INSTRUCTIONS,
                 "input": inputs,
                 "tools": functions,
                 "parallel_tool_calls": False,
