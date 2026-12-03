@@ -598,8 +598,12 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 roles = BudgetRoles(202, 203, 204)
                 budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
                 paid = date(2026, 12, 2)
-                resident = BudgetTurn(201, "telegram:201:2", True)
-                case = budget.record_assertion(resident, ReceiptEvidence(40_000, paid, "space"))
+                submitter = "@resident" if answer == "yes" else "Участник 🐈"
+                payer = "Банковское Имя Р." if answer == "yes" else None
+                resident = BudgetTurn(201, "telegram:201:2", True, actor_label=submitter)
+                case = budget.record_assertion(
+                    resident, ReceiptEvidence(40_000, paid, "space", payer_label=payer)
+                )
                 proposal = BudgetTurn(201, "telegram:201:3", True, case.payment.id)
                 budget.record_allocation(
                     proposal, (AllocationLine(Purpose.CONTRIBUTION, 40_000, paid.replace(day=1)),)
@@ -616,7 +620,18 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 bot.send_message.return_value.chat_id = 202
                 bot.send_message.return_value.message_id = 301
                 await runtime._send_accountant_card(bot, proposal.source_ref, case.payment.id)
-                markup = bot.send_message.await_args.kwargs["reply_markup"]
+                card = bot.send_message.await_args
+                self.assertEqual(roles.accountant_id, card.args[0])
+                self.assertIn(f"Прислал в Telegram: {submitter}", card.args[1])
+                self.assertIn(f"Отправитель по чеку: {payer or 'не указан'}", card.args[1])
+                (profile,) = card.kwargs["entities"]
+                self.assertEqual("tg://user?id=201", profile.url)
+                encoded = card.args[1].encode("utf-16-le")
+                start = profile.offset * 2
+                self.assertEqual(
+                    submitter, encoded[start : start + profile.length * 2].decode("utf-16-le")
+                )
+                markup = card.kwargs["reply_markup"]
                 yes, no = markup.inline_keyboard[0]
                 self.assertEqual(("Да", "Нет"), (yes.text, no.text))
                 await runtime._send_accountant_card(bot, "telegram:201:4", case.payment.id)
@@ -629,7 +644,8 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 query.message = MagicMock(spec=Message)
                 query.message.chat_id = 202
                 query.message.message_id = 301
-                query.message.text = "Тестовая карточка"
+                query.message.text = card.args[1]
+                query.message.entities = (profile,)
                 query.id = "button"
                 query.data = yes.callback_data if answer == "yes" else no.callback_data
                 query.answer = AsyncMock()
@@ -645,3 +661,6 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(40_000 if answer == "yes" else 0, payment.cash_amount)
                 self.assertEqual(1 if answer == "yes" else 0, len(payment.factual_lines))
                 self.assertEqual(2, len(payment.decisions))
+                self.assertTrue(query.edit_message_text.await_args_list)
+                for edit in query.edit_message_text.await_args_list:
+                    self.assertEqual((profile,), edit.kwargs["entities"])

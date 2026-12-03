@@ -415,14 +415,28 @@ class TelegramBudget:
             return
         method = " наличными" if case.evidence.cash_handover else ""
         reported_date = case.evidence.paid_on.strftime("%d.%m.%Y")
+        intro = (
+            f"Поступили ли {payment.claimed_amount} ₸{method} от {reported_date}?\n"
+            "Прислал в Telegram: "
+        )
+        submitter = case.submitter_label or "Открыть профиль"
+        payer = case.evidence.payer_label or "не указан"
+        submitter_link = MessageEntity(
+            MessageEntity.TEXT_LINK,
+            offset=len(intro.encode("utf-16-le")) // 2,
+            length=len(submitter.encode("utf-16-le")) // 2,
+            url=f"tg://user?id={case.submitted_by}",
+        )
         try:
             card = await bot.send_message(
                 self._accountant_id,
-                f"Поступили ли {payment.claimed_amount} ₸{method} от {reported_date}?\n"
+                f"{intro}{submitter}\n"
+                f"Отправитель по чеку: {payer}\n"
                 f"Платёж {payment.id}.\n{summary}\n"
                 "«Да» подтверждает сумму и дату, а также полное разнесение, если оно указано. "
                 "Если данные отличаются, ответьте на карточку сообщением.",
                 reply_markup=keyboard,
+                entities=[submitter_link],
             )
         except TelegramError as error:
             trace(
@@ -509,7 +523,9 @@ class TelegramBudget:
             "telegram.callback_decided", payment=payment_id, outcome=updated.payment.decision.status
         )
         await query.answer(label)
-        await query.edit_message_text(f"{message.text or ''}\n\nРезультат: {label}")
+        await query.edit_message_text(
+            f"{message.text or ''}\n\nРезультат: {label}", entities=message.entities
+        )
 
     async def _extract(
         self, message: Message, bot: Bot
