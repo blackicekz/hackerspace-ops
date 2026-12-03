@@ -26,3 +26,10 @@ journal write invalidates the cache through the shared SQLite database. The
 default is 20 transactions ordered by operation date. The user can request 1–200
 transactions or all transactions in the last 30 calendar days in Asia/Almaty.
 The balance comes from «Текущий баланс» and covers the whole journal.
+
+## Resources
+
+The static Black Ice directory lists the budget spreadsheet, Telegram channel,
+street address and the directions post. It also tells users that current events
+are not yet available in the bot and will be added soon. The directory is
+available via `/resources` and the agent's `show_resources` tool.

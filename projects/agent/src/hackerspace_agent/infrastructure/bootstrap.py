@@ -16,6 +16,7 @@ from hackerspace_agent.adapters.telegram_bootstrap import BootstrapCommand, repl
 from hackerspace_agent.infrastructure.budget_runtime import build_budget
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
 from hackerspace_agent.infrastructure.config import load_bot_config, load_budget_config
+from hackerspace_agent.resources import RESOURCES_SCREEN
 
 
 def build_application(
@@ -44,7 +45,15 @@ def build_application(
         if reply is not None:
             await message.reply_text(reply)
 
+    async def show_resources(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.message
+        if message is None or (message.from_user is not None and message.from_user.is_bot):
+            return
+        if message.chat.type == "private" or message.chat_id == test_chat_id:
+            await message.reply_text(RESOURCES_SCREEN, disable_web_page_preview=True)
+
     application.add_handler(CommandHandler(["start", "help"], handle))
+    application.add_handler(CommandHandler("resources", show_resources))
     if budget is not None:
 
         async def handle_budget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

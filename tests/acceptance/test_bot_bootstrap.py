@@ -89,3 +89,29 @@ class BotConfigAcceptanceTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResourcesCommandTest(unittest.IsolatedAsyncioTestCase):
+    async def test_resources_are_available_in_private_chat_without_model(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock
+
+        from hackerspace_agent.infrastructure.bootstrap import build_application
+        from hackerspace_agent.resources import RESOURCES_SCREEN
+        from telegram.ext import CommandHandler
+
+        app = build_application("123:test", TEST_CHAT_ID)
+        handler = next(
+            item
+            for item in app.handlers[0]
+            if isinstance(item, CommandHandler) and "resources" in item.commands
+        )
+        update = MagicMock()
+        update.message.chat.type = "private"
+        update.message.from_user.is_bot = False
+        update.message.reply_text = AsyncMock()
+        await handler.callback(update, MagicMock())
+        update.message.reply_text.assert_awaited_once_with(
+            RESOURCES_SCREEN, disable_web_page_preview=True
+        )
+        self.assertIn("https://t.me/blackicehackerspace/115", RESOURCES_SCREEN)
+        self.assertIn("ул. Жибек жолы, 66/1", RESOURCES_SCREEN)

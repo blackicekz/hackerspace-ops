@@ -12,6 +12,7 @@ from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, R
 from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLimit, RefundLine
 
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
+from hackerspace_agent.resources import RESOURCES_SCREEN
 
 
 def _schema(properties: dict[str, Json], required: list[Json]) -> dict[str, Json]:
@@ -42,6 +43,12 @@ _SOURCE_FIELDS: dict[str, Json] = {
 }
 _REFUND_LINE = _schema({**_SOURCE_FIELDS, "amount": _AMOUNT}, ["position", "amount"])
 BUDGET_TOOLS = (
+    Tool(
+        "show_resources",
+        "Show the static Black Ice directory for the budget link, channel, address, directions "
+        "or questions about current events.",
+        _schema({}, []),
+    ),
     Tool(
         "read_journal",
         "Read current balance and transactions from the budget journal. "
@@ -285,6 +292,8 @@ class BudgetBridge:
         data = call.arguments
         try:
             match call.name:
+                case "show_resources":
+                    return ToolResult(Outcome.OK, {}, RESOURCES_SCREEN)
                 case "read_journal":
                     count = (
                         _integer(data, "count", minimum=1)

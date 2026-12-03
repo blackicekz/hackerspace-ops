@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 START_REPLY = "Hackerspace Ops bootstrap bot is running."
-HELP_REPLY = "Supported commands: /start, /help."
+HELP_REPLY = "Supported commands: /start, /help, /resources."
 
 _REPLIES = {"/start": START_REPLY, "/help": HELP_REPLY}
 
