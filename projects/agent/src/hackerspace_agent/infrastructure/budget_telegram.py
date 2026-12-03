@@ -132,6 +132,12 @@ class TelegramBudget:
         )
         self._store.bind_message(_reference(reply.chat_id, reply.message_id), case.payment.id)
 
+    async def _member_count(self, bot: Bot) -> int:
+        try:
+            return await bot.get_chat_member_count(self._resident_chat_id)
+        except TelegramError as error:
+            raise OSError(f"Telegram membership lookup failed ({type(error).__name__})") from None
+
     async def handle_group(self, update: Update, bot: Bot) -> None:
         message = update.message
         if (
@@ -174,8 +180,11 @@ class TelegramBudget:
                 message.from_user.id,
                 _reference(message.chat_id, message.message_id),
                 is_resident=True,
+                local_date=message.date.astimezone(ZoneInfo("Asia/Almaty")).date(),
             )
-            bridge = GroupBudgetBridge(self._budget, turn, private_url)
+            bridge = GroupBudgetBridge(
+                self._budget, turn, private_url, member_count=lambda: self._member_count(bot)
+            )
             async with _typing(bot, message.chat_id):
                 result = await self._group_loop.run(Request(text), bridge)
             await message.reply_text(result.reply, disable_web_page_preview=True, do_quote=False)
@@ -241,17 +250,37 @@ class TelegramBudget:
                 ),
                 attachment=receipt,
                 attachment_fingerprint=fingerprint,
+                member_count=lambda: self._member_count(bot),
+                last_contribution_month=self._store.last_reply_contribution_month(
+                    message.chat_id, before=message.message_id
+                ),
             )
             result = await self._loop.run(Request(text, receipt, history), bridge)
         if bridge.payment_id is not None:
             self._store.bind_message(source, bridge.payment_id)
             trace("telegram.payment_bound", payment=bridge.payment_id)
         await self.deliver_notifications(bot)
+        contribution_month = next(
+            (
+                month
+                for exchange in reversed(result.exchanges)
+                if exchange.call.name == "read_monthly_contributions"
+                and exchange.result.outcome is Outcome.OK
+                and isinstance(month := exchange.result.data.get("month"), str)
+            ),
+            None,
+        )
         chunk_size = 2000 if len(result.reply) > 3000 else 3000
         for offset in range(0, len(result.reply), chunk_size):
             chunk = result.reply[offset : offset + chunk_size]
             reply = await message.reply_text(chunk)
-            self._store.record_chat_message(reply.chat_id, reply.message_id, "assistant", chunk)
+            self._store.record_chat_message(
+                reply.chat_id,
+                reply.message_id,
+                "assistant",
+                chunk,
+                contribution_month=contribution_month,
+            )
             if bridge.payment_id is not None:
                 self._store.bind_message(
                     _reference(reply.chat_id, reply.message_id), bridge.payment_id

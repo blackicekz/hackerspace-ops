@@ -25,6 +25,13 @@ class UuidIdentifierGenerator:
         return uuid4().hex
 
 
+def _period_labels(catalog: Path) -> dict[date, str]:
+    parsed = json.loads(catalog.read_text(encoding="utf-8"))
+    return {
+        date.fromisoformat(month): str(label) for month, label in parsed["period_labels"].items()
+    }
+
+
 def build_budget_components(config: BudgetConfig) -> tuple[Budget, SqliteBudgetStore, CodexBudget]:
     database = Path(config.sqlite_path)
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -47,7 +54,12 @@ def build_budget_components(config: BudgetConfig) -> tuple[Budget, SqliteBudgetS
         else:
             raise ConfigurationError("Set a Sheets service account file or OAuth token file")
         reader = GoogleSheetsJournalReader(config.journal_spreadsheet_id, access_token)
-        journal = JournalView(reader.load, store.journal_revision)
+        catalog = Path(config.journal_catalog_file) if config.journal_catalog_file else None
+        journal = JournalView(
+            reader.load,
+            store.journal_revision,
+            period_labels=lambda: _period_labels(catalog) if catalog is not None else {},
+        )
     try:
         tariffs = tuple(
             TariffVersion(

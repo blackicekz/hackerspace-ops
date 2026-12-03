@@ -336,16 +336,29 @@ class Budget:
     def recent_transactions(
         self, turn: BudgetTurn, *, count: int | None = None, last_30_days: bool = False
     ) -> JournalSnapshot:
-        if not turn.is_resident and turn.actor_id not in (
-            self._roles.accountant_id,
-            self._roles.administrator_id,
-        ):
-            self._forbid(turn)
+        self.require_statistics_access(turn)
         if self._journal is None:
             raise OSError("journal reader is not configured")
         return self._journal.recent(
             today=turn.local_date or date.today(), count=count, last_30_days=last_30_days
         )
+
+    def require_statistics_access(self, turn: BudgetTurn) -> None:
+        if not turn.is_resident and turn.actor_id not in (
+            self._roles.accountant_id,
+            self._roles.administrator_id,
+        ):
+            self._forbid(turn)
+
+    def monthly_contributions(
+        self, turn: BudgetTurn, month: date, *, include_names: bool = False
+    ) -> tuple[int, tuple[str, ...] | None]:
+        self.require_statistics_access(turn)
+        if self._journal is None:
+            raise OSError("journal reader is not configured")
+        names = self._journal.contribution_names(month)
+        can_list = turn.actor_id in (self._roles.accountant_id, self._roles.administrator_id)
+        return len(names), names if include_names and can_list else None
 
     def tariff_options(self, turn: BudgetTurn) -> tuple[TariffVersion, ...]:
         reference_date = turn.local_date

@@ -16,6 +16,13 @@ from hackerspace_backend.domain.budget_refund import ContributionSource, RefundL
 
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
 from hackerspace_agent.budget_trace import trace
+from hackerspace_agent.infrastructure.budget_statistics import (
+    RESIDENT_COUNT_TOOL,
+    MemberCount,
+    monthly_contribution_tool,
+    monthly_contributions,
+    resident_count,
+)
 from hackerspace_agent.resources import RESOURCES_SCREEN
 
 
@@ -47,6 +54,8 @@ _SOURCE_FIELDS: dict[str, Json] = {
 }
 _REFUND_LINE = _schema({**_SOURCE_FIELDS, "amount": _AMOUNT}, ["position", "amount"])
 BUDGET_TOOLS = (
+    RESIDENT_COUNT_TOOL,
+    monthly_contribution_tool(allow_names=True),
     Tool(
         "show_resources",
         "Show the static Black Ice directory for the budget link, channel, address, directions "
@@ -321,12 +330,17 @@ class BudgetBridge:
         turn: BudgetTurn,
         attachment: dict[str, Json] | None = None,
         attachment_fingerprint: str | None = None,
+        *,
+        member_count: MemberCount | None = None,
+        last_contribution_month: str | None = None,
     ) -> None:
         self._budget = budget
         self._turn = turn
         self._attachment = attachment
         self._attachment_fingerprint = attachment_fingerprint
         self._refund_id: str | None = None
+        self._member_count = member_count
+        self._last_contribution_month = last_contribution_month
 
     @property
     def payment_id(self) -> str | None:
@@ -342,6 +356,8 @@ class BudgetBridge:
             period.strftime("%Y-%m"): amount
             for period, amount in self._budget.contribution_history(self._turn).items()
         }
+        if self._last_contribution_month is not None:
+            context["last_contribution_summary_month"] = self._last_contribution_month
         if self._turn.local_date is not None:
             context["today"] = self._turn.local_date.isoformat()
         if self.payment_id is not None:
@@ -352,6 +368,10 @@ class BudgetBridge:
         data = call.arguments
         try:
             match call.name:
+                case "read_resident_count":
+                    return await resident_count(self._budget, self._turn, self._member_count)
+                case "read_monthly_contributions":
+                    return monthly_contributions(self._budget, self._turn, call, allow_names=True)
                 case "show_resources":
                     return ToolResult(Outcome.OK, {"directory": RESOURCES_SCREEN})
                 case "read_journal":

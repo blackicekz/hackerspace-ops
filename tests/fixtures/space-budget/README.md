@@ -17,6 +17,12 @@ services for deterministic state assertions. An optional provider run uses the s
 original text and verifies clarification and action choice independently. A scripted
 model pass does not establish live model interpretation.
 
+The resident-count and monthly-contribution transcripts replay through
+`tests/acceptance/test_budget_statistics.py`. They check the same shorthand
+follow-up against the live model when the provider eval flag is set. The
+monthly fixture includes duplicate spellings, a late payment, a refund and
+rows outside the target period or status.
+
 The deterministic Telegram replay runs in `tests/acceptance/test_budget_telegram.py`.
 The provider evaluation uses a separate SQLite database, feeds one original turn at
 a time and checks the clarification before advancing. Run it on a host with

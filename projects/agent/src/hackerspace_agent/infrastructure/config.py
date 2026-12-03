@@ -52,6 +52,7 @@ class BudgetConfig:
     journal_spreadsheet_id: str | None = None
     sheets_access_token_file: str | None = None
     sheets_service_account_file: str | None = None
+    journal_catalog_file: str | None = None
 
 
 def load_budget_config(env: Mapping[str, str] | None = None) -> BudgetConfig | None:
@@ -82,4 +83,5 @@ def load_budget_config(env: Mapping[str, str] | None = None) -> BudgetConfig | N
         journal_spreadsheet_id=source.get("HACKERSPACE_BUDGET_SHEET_ID") or None,
         sheets_access_token_file=source.get("HACKERSPACE_SHEETS_ACCESS_TOKEN_FILE") or None,
         sheets_service_account_file=source.get("HACKERSPACE_SHEETS_SERVICE_ACCOUNT_FILE") or None,
+        journal_catalog_file=source.get("HACKERSPACE_JOURNAL_CATALOG_FILE") or None,
     )

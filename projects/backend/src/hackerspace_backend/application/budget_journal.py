@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from threading import Lock
@@ -26,10 +26,12 @@ class JournalView:
         revision: Callable[[], int],
         *,
         clock: Callable[[], float] = monotonic,
+        period_labels: Callable[[], Mapping[date, str]] | None = None,
     ) -> None:
         self._load = load
         self._revision = revision
         self._clock = clock
+        self._period_labels = period_labels
         self._lock = Lock()
         self._cached: tuple[int, float, JournalSnapshot] | None = None
 
@@ -46,6 +48,30 @@ class JournalView:
                     self._cached = revision, self._clock() + 600, snapshot
                     return snapshot
         raise OSError("journal changed while reading")
+
+    def contribution_names(self, month: date) -> tuple[str, ...]:
+        if month.day != 1:
+            raise ValueError("period must be the first day of a calendar month")
+        if self._period_labels is None:
+            raise OSError("journal period catalog is unavailable")
+        label = self._period_labels().get(month)
+        if label is None:
+            raise ValueError("the requested period has no configured journal label")
+        totals: dict[str, int | float] = {}
+        names: dict[str, str] = {}
+        for row in self._snapshot().transactions:
+            _, name, direction, amount, _, period, purpose, status, *_ = row.cells
+            if (direction, period, purpose, status) != ("Приход", label, "Взнос", "Факт"):
+                continue
+            if not isinstance(name, str) or not isinstance(amount, int | float):
+                raise ValueError("invalid contribution row in the selected period")
+            name = " ".join(name.split())
+            key = name.casefold()
+            if not key or key in {"noname", "аноним", "анонимно"}:
+                raise ValueError("a contribution in the selected period has no identifiable name")
+            names.setdefault(key, name)
+            totals[key] = totals.get(key, 0) + amount
+        return tuple(names[key] for key in sorted(totals) if totals[key] > 0)
 
     def recent(
         self, *, today: date, count: int | None = None, last_30_days: bool = False

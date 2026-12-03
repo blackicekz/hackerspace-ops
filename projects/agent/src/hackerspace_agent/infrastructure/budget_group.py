@@ -4,6 +4,13 @@ from hackerspace_backend.application.budget import Budget, BudgetTurn, Inability
 
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
 from hackerspace_agent.budget_trace import trace
+from hackerspace_agent.infrastructure.budget_statistics import (
+    RESIDENT_COUNT_TOOL,
+    MemberCount,
+    monthly_contribution_tool,
+    monthly_contributions,
+    resident_count,
+)
 from hackerspace_agent.resources import RESOURCES_SCREEN
 
 _GROUP_ARGUMENTS: dict[str, Json] = {
@@ -13,6 +20,8 @@ _GROUP_ARGUMENTS: dict[str, Json] = {
     "additionalProperties": False,
 }
 GROUP_TOOLS = (
+    RESIDENT_COUNT_TOOL,
+    monthly_contribution_tool(allow_names=False),
     Tool("show_resources", "Read public resources and contact links.", _GROUP_ARGUMENTS),
     Tool("read_balance", "Read the aggregate balance of the hackerspace.", _GROUP_ARGUMENTS),
 )
@@ -21,15 +30,31 @@ GROUP_TOOLS = (
 class GroupBudgetBridge:
     """Expose only aggregate and public facts to a resident group turn."""
 
-    def __init__(self, budget: Budget, turn: BudgetTurn, private_chat_url: str) -> None:
+    def __init__(
+        self,
+        budget: Budget,
+        turn: BudgetTurn,
+        private_chat_url: str,
+        *,
+        member_count: MemberCount | None = None,
+    ) -> None:
         self._budget = budget
         self._turn = turn
         self._private_chat_url = private_chat_url
+        self._member_count = member_count
 
     async def read_context(self) -> dict[str, Json]:
-        return {"scope": "resident_group", "private_chat_url": self._private_chat_url}
+        return {
+            "scope": "resident_group",
+            "private_chat_url": self._private_chat_url,
+            "today": self._turn.local_date.isoformat() if self._turn.local_date else None,
+        }
 
     async def execute(self, call: Call) -> ToolResult:
+        if call.name == "read_resident_count":
+            return await resident_count(self._budget, self._turn, self._member_count)
+        if call.name == "read_monthly_contributions":
+            return monthly_contributions(self._budget, self._turn, call, allow_names=False)
         if call.name == "show_resources":
             return ToolResult(Outcome.OK, {"directory": RESOURCES_SCREEN})
         if call.name == "read_balance":

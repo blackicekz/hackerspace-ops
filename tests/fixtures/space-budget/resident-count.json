@@ -1,0 +1,8 @@
+{
+  "scenario": "B20/A17",
+  "setup": {"today": "2026-12-03", "telegram_chat_member_count": 10},
+  "steps": [
+    {"actor": "admin", "input": {"text": "Сколько у нас сейчас резидентов?"}}
+  ],
+  "evaluator_only": {"tool": "read_resident_count", "expected_count": 9}
+}

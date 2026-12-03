@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS budget_chat_message (
     message_id INTEGER NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
     text TEXT NOT NULL,
+    contribution_month TEXT,
     PRIMARY KEY (chat_id, message_id)
 );
 CREATE TABLE IF NOT EXISTS budget_telegram_identity (
@@ -177,6 +178,13 @@ class SqliteBudgetStore:
         with self._connection() as connection:
             connection.executescript(_SCHEMA)
         with self._connection(write=True) as connection:
+            chat_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(budget_chat_message)")
+            }
+            if "contribution_month" not in chat_columns:
+                connection.execute(
+                    "ALTER TABLE budget_chat_message ADD COLUMN contribution_month TEXT"
+                )
             case_columns = {row[1] for row in connection.execute("PRAGMA table_info(budget_case)")}
             if "payer_label" not in case_columns:
                 connection.execute("ALTER TABLE budget_case ADD COLUMN payer_label TEXT")
@@ -658,11 +666,19 @@ class SqliteBudgetStore:
                 ),
             )
 
-    def record_chat_message(self, chat_id: int, message_id: int, role: str, text: str) -> None:
+    def record_chat_message(
+        self,
+        chat_id: int,
+        message_id: int,
+        role: str,
+        text: str,
+        *,
+        contribution_month: str | None = None,
+    ) -> None:
         with self._connection(write=True) as connection:
             connection.execute(
-                "INSERT OR IGNORE INTO budget_chat_message VALUES (?, ?, ?, ?)",
-                (chat_id, message_id, role, text),
+                "INSERT OR IGNORE INTO budget_chat_message VALUES (?, ?, ?, ?, ?)",
+                (chat_id, message_id, role, text, contribution_month),
             )
             connection.execute(
                 "DELETE FROM budget_chat_message WHERE chat_id = ? AND message_id IN ("
@@ -670,6 +686,16 @@ class SqliteBudgetStore:
                 "ORDER BY message_id DESC LIMIT -1 OFFSET ?)",
                 (chat_id, chat_id, CHAT_HISTORY_LIMIT),
             )
+
+    def last_reply_contribution_month(self, chat_id: int, *, before: int) -> str | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT contribution_month FROM budget_chat_message "
+                "WHERE chat_id = ? AND message_id < ? AND role = 'assistant' "
+                "ORDER BY message_id DESC LIMIT 1",
+                (chat_id, before),
+            ).fetchone()
+            return str(row[0]) if row is not None and row[0] is not None else None
 
     def chat_history(self, chat_id: int, *, before: int) -> tuple[tuple[str, str], ...]:
         with self._connection() as connection:

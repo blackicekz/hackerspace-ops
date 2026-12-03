@@ -90,3 +90,10 @@ another expense.
 An attached receipt supplies the bank facts directly. A text-only claim or
 accountant's report requires the applicable facts in the tool arguments.
 Refund tools use the factual contribution positions returned by the backend.
+
+The stats tools are available with the journal access policy. `read_resident_count`
+returns current resident chat member count excluding this bot. `read_monthly_contributions`
+takes `month` as YYYY-MM and reads factual contributions from the complete journal
+by target period. Private accountant and admin turns can request `include_names`.
+The group tool accepts only the month and returns a count. Historical free-text
+names are grouped by normalized spelling, without assuming identity across aliases.
