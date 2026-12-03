@@ -5,10 +5,12 @@ from hackerspace_backend.application.budget import Budget, BudgetTurn, Inability
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
 from hackerspace_agent.budget_trace import trace
 from hackerspace_agent.infrastructure.budget_statistics import (
+    JOURNAL_TOOL,
+    MONTHLY_CONTRIBUTIONS_TOOL,
     RESIDENT_COUNT_TOOL,
     MemberCount,
-    monthly_contribution_tool,
     monthly_contributions,
+    read_journal,
     resident_count,
 )
 from hackerspace_agent.resources import RESOURCES_SCREEN
@@ -21,14 +23,15 @@ _GROUP_ARGUMENTS: dict[str, Json] = {
 }
 GROUP_TOOLS = (
     RESIDENT_COUNT_TOOL,
-    monthly_contribution_tool(allow_names=False),
+    MONTHLY_CONTRIBUTIONS_TOOL,
+    JOURNAL_TOOL,
     Tool("show_resources", "Read public resources and contact links.", _GROUP_ARGUMENTS),
     Tool("read_balance", "Read the aggregate balance of the hackerspace.", _GROUP_ARGUMENTS),
 )
 
 
 class GroupBudgetBridge:
-    """Expose only aggregate and public facts to a resident group turn."""
+    """Expose only read operations to a resident group turn."""
 
     def __init__(
         self,
@@ -54,7 +57,9 @@ class GroupBudgetBridge:
         if call.name == "read_resident_count":
             return await resident_count(self._budget, self._turn, self._member_count)
         if call.name == "read_monthly_contributions":
-            return monthly_contributions(self._budget, self._turn, call, allow_names=False)
+            return monthly_contributions(self._budget, self._turn, call)
+        if call.name == "read_journal":
+            return read_journal(self._budget, self._turn, call)
         if call.name == "show_resources":
             return ToolResult(Outcome.OK, {"directory": RESOURCES_SCREEN})
         if call.name == "read_balance":

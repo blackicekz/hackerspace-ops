@@ -17,10 +17,12 @@ from hackerspace_backend.domain.budget_refund import ContributionSource, RefundL
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
 from hackerspace_agent.budget_trace import trace
 from hackerspace_agent.infrastructure.budget_statistics import (
+    JOURNAL_TOOL,
+    MONTHLY_CONTRIBUTIONS_TOOL,
     RESIDENT_COUNT_TOOL,
     MemberCount,
-    monthly_contribution_tool,
     monthly_contributions,
+    read_journal,
     resident_count,
 )
 from hackerspace_agent.resources import RESOURCES_SCREEN
@@ -55,25 +57,14 @@ _SOURCE_FIELDS: dict[str, Json] = {
 _REFUND_LINE = _schema({**_SOURCE_FIELDS, "amount": _AMOUNT}, ["position", "amount"])
 BUDGET_TOOLS = (
     RESIDENT_COUNT_TOOL,
-    monthly_contribution_tool(allow_names=True),
+    MONTHLY_CONTRIBUTIONS_TOOL,
     Tool(
         "show_resources",
         "Show the static Black Ice directory for the budget link, channel, address, directions "
         "or questions about current events.",
         _schema({}, []),
     ),
-    Tool(
-        "read_journal",
-        "Read current balance and transactions from the budget journal. "
-        "Default: latest twenty. Choose either count (1–200) or last_30_days.",
-        _schema(
-            {
-                "count": {"type": "integer", "minimum": 1, "maximum": 200},
-                "last_30_days": {"type": "boolean"},
-            },
-            [],
-        ),
-    ),
+    JOURNAL_TOOL,
     Tool(
         "record_claim",
         "Record the reported transfer. Omit receipt fields when an attachment is present. "
@@ -371,39 +362,11 @@ class BudgetBridge:
                 case "read_resident_count":
                     return await resident_count(self._budget, self._turn, self._member_count)
                 case "read_monthly_contributions":
-                    return monthly_contributions(self._budget, self._turn, call, allow_names=True)
+                    return monthly_contributions(self._budget, self._turn, call)
                 case "show_resources":
                     return ToolResult(Outcome.OK, {"directory": RESOURCES_SCREEN})
                 case "read_journal":
-                    count = (
-                        _integer(data, "count", minimum=1)
-                        if data.get("count") is not None
-                        else None
-                    )
-                    recent = data.get("last_30_days", False)
-                    if not isinstance(recent, bool):
-                        raise ValueError("last_30_days must be a boolean")
-                    report = self._budget.recent_transactions(
-                        self._turn, count=count, last_30_days=recent
-                    )
-                    return ToolResult(
-                        Outcome.OK,
-                        {
-                            "balance_kzt": report.balance,
-                            "transactions": [
-                                {
-                                    "date": row.date.isoformat(),
-                                    "counterparty": row.cells[1],
-                                    "type": row.cells[2],
-                                    "amount_kzt": row.cells[3],
-                                    "period": row.cells[5],
-                                    "purpose": row.cells[6],
-                                    "status": row.cells[7],
-                                }
-                                for row in report.transactions
-                            ],
-                        },
-                    )
+                    return read_journal(self._budget, self._turn, call)
                 case "record_claim":
                     case = self._budget.record_assertion(
                         self._turn,

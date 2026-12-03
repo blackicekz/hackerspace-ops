@@ -135,23 +135,41 @@ class BudgetStatisticsTranscriptTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_names_are_not_returned_for_residents_or_from_group(self) -> None:
+    async def test_residents_can_read_names_and_monthly_transactions_from_group(self) -> None:
         fixture = _fixture("monthly-contribution-summary")
         call = Call(
             "read_monthly_contributions", {"month": "2026-11", "include_names": True}, "list"
         )
         with TemporaryDirectory() as tmp:
             budget, _ = _budget(Path(tmp) / "budget.sqlite", fixture["setup"])
-            for bridge in (
-                BudgetBridge(budget, BudgetTurn(201, "resident", True)),
-                GroupBudgetBridge(
-                    budget, BudgetTurn(_ROLES.administrator_id, "group", True), "https://t.me/test"
-                ),
-            ):
+            resident = BudgetBridge(budget, BudgetTurn(201, "resident", True))
+            group = GroupBudgetBridge(budget, BudgetTurn(201, "group", True), "https://t.me/test")
+            for bridge in (resident, group):
                 result = await bridge.execute(call)
                 self.assertEqual(Outcome.OK, result.outcome)
                 self.assertEqual(2, result.data["count"])
-                self.assertIsNone(result.data["names"])
+                self.assertEqual(fixture["evaluator_only"]["expected_names"], result.data["names"])
+            outsider = BudgetBridge(budget, BudgetTurn(999, "nonresident"))
+            self.assertEqual(Outcome.FORBIDDEN, (await outsider.execute(call)).outcome)
+
+            december = await group.execute(Call("read_journal", {"month": "2026-12"}, "journal"))
+            self.assertEqual(Outcome.OK, december.outcome)
+            self.assertEqual(2, december.data["matching_count"])
+            rows = december.data["transactions"]
+            assert isinstance(rows, list)
+            self.assertEqual(
+                {"2026-12-01", "2026-12-02"},
+                {row["date"] for row in rows if isinstance(row, dict)},
+            )
+            limited = await group.execute(
+                Call("read_journal", {"month": "2026-12", "count": 1}, "limited")
+            )
+            self.assertEqual(2, limited.data["matching_count"])
+            self.assertEqual(rows[:1], limited.data["transactions"])
+            self.assertEqual(
+                Outcome.UNSUPPORTED,
+                (await group.execute(Call("record_claim", {}, "write"))).outcome,
+            )
 
     @unittest.skipUnless(
         os.getenv("HACKERSPACE_RUN_BUDGET_LIVE_EVAL") == "1", "live eval is opt-in"

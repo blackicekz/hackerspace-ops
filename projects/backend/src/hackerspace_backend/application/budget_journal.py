@@ -17,6 +17,7 @@ class JournalTransaction:
 class JournalSnapshot:
     balance: int | float
     transactions: tuple[JournalTransaction, ...]
+    matching_count: int | None = None
 
 
 class JournalView:
@@ -74,11 +75,21 @@ class JournalView:
         return tuple(names[key] for key in sorted(totals) if totals[key] > 0)
 
     def recent(
-        self, *, today: date, count: int | None = None, last_30_days: bool = False
+        self,
+        *,
+        today: date,
+        count: int | None = None,
+        last_30_days: bool = False,
+        month: date | None = None,
     ) -> JournalSnapshot:
         if count is not None and (not 1 <= count <= 200 or last_30_days):
             raise ValueError("choose a number from 1 to 200 or the last 30 days")
+        if month is not None and (month.day != 1 or last_30_days):
+            raise ValueError("choose a calendar month or the last 30 days")
         snapshot = self._snapshot()
+        if month is not None:
+            rows = tuple(row for row in snapshot.transactions if row.date.replace(day=1) == month)
+            return JournalSnapshot(snapshot.balance, rows[: count or 200], len(rows))
         if last_30_days:
             start = today - timedelta(days=29)
             rows = tuple(row for row in snapshot.transactions if start <= row.date <= today)

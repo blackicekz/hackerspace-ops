@@ -94,6 +94,7 @@ Refund tools use the factual contribution positions returned by the backend.
 The stats tools are available with the journal access policy. `read_resident_count`
 returns current resident chat member count excluding this bot. `read_monthly_contributions`
 takes `month` as YYYY-MM and reads factual contributions from the complete journal
-by target period. Private accountant and admin turns can request `include_names`.
-The group tool accepts only the month and returns a count. Historical free-text
+by target period. Users with journal access can request `include_names` in private
+and in the resident chat. The `read_journal` tool also accepts `month` as YYYY-MM
+to filter by transaction date. Historical free-text
 names are grouped by normalized spelling, without assuming identity across aliases.

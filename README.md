@@ -233,12 +233,12 @@ is available to residents, the accountant and the bot administrator.
 
 ### Questions in the resident chat
 
-Tag the bot in the configured resident chat to ask about Black Ice, public
-resources or the aggregate balance. The group agent can read the directory
-and aggregate balance. It receives neither the transaction list nor private
-chat history, and group messages are excluded from stored dialogue history.
-For personal questions and tagged attachments, the bot directs the sender to
-its private chat. Group model answers use the same `/budget_accept` opt-in.
+Tag the bot in the configured resident chat to ask about Black Ice or the
+shared budget journal. Members can ask for balances, transactions by calendar
+month, and contribution counts and names from the journal. The group agent
+has read-only tools. Group requests do not receive private chat history.
+To submit a receipt or report a contribution, the sender uses the bot's
+private chat. Group model answers use the same `/budget_accept` opt-in.
 
 ### Budget bot logs
 
