@@ -179,6 +179,22 @@ notes in column H to identify rows it owns. It only changes the status of its
 planned rows to «Факт» or «Не подтверждено». Correct historical factual rows
 manually. Run a single exporter for the tab.
 
+To run the append exporter with a Google service account, set
+`HACKERSPACE_BUDGET_EXPORT_SHEET_ID`, `HACKERSPACE_BUDGET_JOURNAL_TAB_ID`,
+`HACKERSPACE_GOOGLE_SERVICE_ACCOUNT_FILE` and `HACKERSPACE_BUDGET_CATALOG`
+in the ignored local `.env` file. Use absolute paths for the two files. The
+service account needs edit access to the spreadsheet. Start the exporter from
+the same Compose project and volume as the bot.
+
+```sh
+docker compose -f compose.yaml -f compose.budget.yaml -f compose.sheets.yaml up -d --build
+```
+
+The exporter checks for changes every ten seconds, retries failed writes, and
+refreshes its own access token. Check `docker compose -f compose.yaml -f
+compose.sheets.yaml logs budget-exporter` for sync results.
+
+
 ### Local budget CLI
 
 Install both Python packages and Poppler as for the bot. The installed

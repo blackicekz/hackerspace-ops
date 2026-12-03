@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "hackerspace-ops-backend"
 version = "0.1.0"
 requires-python = ">=3.13"
+dependencies = ["google-auth[requests]>=2.38,<3"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
