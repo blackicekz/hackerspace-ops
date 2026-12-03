@@ -20,7 +20,7 @@ class UuidIdentifierGenerator:
         return uuid4().hex
 
 
-def build_budget(config: BudgetConfig) -> TelegramBudget:
+def build_budget_components(config: BudgetConfig) -> tuple[Budget, SqliteBudgetStore, CodexBudget]:
     database = Path(config.sqlite_path)
     database.parent.mkdir(parents=True, exist_ok=True)
     store = SqliteBudgetStore(database)
@@ -42,7 +42,11 @@ def build_budget(config: BudgetConfig) -> TelegramBudget:
     except (ValueError, TypeError, KeyError) as error:
         raise ConfigurationError("Invalid HACKERSPACE_BUDGET_TARIFFS") from error
     oauth = CodexOAuth(Path(config.oauth_cache), config.oauth_account)
-    provider = CodexBudget(config.model, oauth.respond)
+    return service, store, CodexBudget(config.model, oauth.respond)
+
+
+def build_budget(config: BudgetConfig) -> TelegramBudget:
+    service, store, provider = build_budget_components(config)
     return TelegramBudget(
         service,
         store,

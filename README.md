@@ -166,3 +166,27 @@ numeric tab ID to the ID of «Движения ДС». This mode appends new row
 notes in column H to identify rows it owns. It only changes the status of its
 planned rows to «Факт» or «Не подтверждено». Correct historical factual rows
 manually. Run a single exporter for the tab.
+
+### Local budget CLI
+
+Install both Python packages and Poppler as for the bot. The installed
+`hackerspace-budget` command (or
+`python -m hackerspace_agent.infrastructure.budget_cli`) uses the same receipt
+reader, model loop and backend as Telegram. Supply a separate SQLite path for
+the test. This CLI sends the supplied message and receipt to Codex. Its output
+includes the case ID, tool outcomes and the payment's confirmed and planned
+amounts. It does not call Telegram or publish journal rows.
+
+```sh
+hackerspace-budget --db /tmp/budget-cli.sqlite --role resident --actor-id 601 \
+  --recipient EXPECTED_RECIPIENT --receipt /path/to/test-receipt.pdf
+hackerspace-budget --db /tmp/budget-cli.sqlite --role resident --actor-id 601 \
+  --recipient EXPECTED_RECIPIENT --case PAYMENT_ID 'Взнос за декабрь'
+hackerspace-budget --db /tmp/budget-cli.sqlite --role accountant \
+  --recipient EXPECTED_RECIPIENT --case PAYMENT_ID 'Перевод получен 2 декабря 2026'
+```
+
+The default privileged test IDs are 202 (accountant), 203 (administrator) and
+204 (events lead). Override them with `--accountant-id`, `--admin-id` and
+`--events-id`. Use the same mapping across turns. Without `--role`, the CLI
+looks up privileges using `--actor-id` and treats other actors as guests.
