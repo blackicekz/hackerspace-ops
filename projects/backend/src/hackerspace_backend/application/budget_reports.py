@@ -4,7 +4,7 @@ from datetime import date
 from typing import Literal
 
 from hackerspace_backend.application.budget import BudgetCase
-from hackerspace_backend.domain.budget_payment import Purpose
+from hackerspace_backend.domain.budget_payment import Purpose, ReceiptStatus
 from hackerspace_backend.domain.budget_refund import AllocatedRefund, ContributionSource
 
 
@@ -43,6 +43,7 @@ class IncomingReport:
     planned_rows: tuple[IncomingJournalRow, ...]
     factual_rows: tuple[IncomingJournalRow, ...]
     refunded_amount: int
+    rejected_cases: frozenset[str] = frozenset()
 
     @property
     def net_cash_movement(self) -> int:
@@ -70,8 +71,11 @@ def project_incoming(
     claimed_amount = 0
     confirmed_amount = 0
     confirmed_unallocated = 0
+    rejected_cases: set[str] = set()
     for case in cases:
         payment = case.payment
+        if payment.decision.status is ReceiptStatus.NOT_RECEIVED:
+            rejected_cases.add(payment.id)
         claimed_amount += payment.plan_amount
         confirmed_amount += payment.cash_amount
         factual = payment.factual_lines
@@ -139,4 +143,5 @@ def project_incoming(
         tuple(planned_rows),
         tuple(factual_rows),
         refunded_amount,
+        frozenset(rejected_cases),
     )

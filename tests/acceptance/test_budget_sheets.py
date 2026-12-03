@@ -6,7 +6,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import Request
 
-from hackerspace_backend.adapters.budget_sheets import GoogleSheetsJournal
+from hackerspace_backend.adapters.budget_sheets import (
+    GoogleSheetsAppendJournal,
+    GoogleSheetsJournal,
+)
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget_reports import IncomingJournalRow, IncomingReport
 from hackerspace_backend.domain.budget_payment import Purpose
@@ -102,3 +105,65 @@ class BudgetSheetsTest(unittest.TestCase):
             reopened_again = SqliteBudgetStore(path)
             self.assertTrue(JournalSync(reopened_again, target, lambda: report, publish).run_once())
             self.assertEqual(report, sent[-1])
+
+    def test_append_journal_owns_only_marked_rows_and_updates_status(self) -> None:
+        requests: list[Request] = []
+        manual = {"userEnteredValue": {"stringValue": "План"}}
+        rows = [{"values": [manual]}]
+        grid = {
+            "sheets": [
+                {
+                    "properties": {"sheetId": 42},
+                    "data": [{"startRow": 10, "rowData": rows}],
+                }
+            ],
+        }
+        adapter = GoogleSheetsAppendJournal(
+            "budget-sheet", 42, lambda: "test-token", read=lambda _: grid, post=requests.append
+        )
+        month = date(2026, 12, 1)
+        plan = IncomingJournalRow(
+            "receipt",
+            0,
+            month,
+            "@resident",
+            25_000,
+            month,
+            "22Декабрь",
+            Purpose.CONTRIBUTION,
+            "План",
+            "",
+        )
+        report = IncomingReport(25_000, 0, 0, (plan,), (), 0)
+
+        def last_operations() -> list[object]:
+            body = requests[-1].data
+            assert isinstance(body, bytes)
+            operations: list[object] = json.loads(body)["requests"]
+            return operations
+
+        adapter.publish(report)
+        body = requests[-1].data
+        assert isinstance(body, bytes)
+        appended = json.loads(body)["requests"][0]["appendCells"]["rows"][0]["values"]
+        status_cell = appended[7]
+        rows.append({"values": [status_cell]})
+        adapter.publish(report)
+        self.assertEqual(1, len(requests))
+
+        rejected = replace(report, planned_rows=(), rejected_cases=frozenset({"receipt"}))
+        confirmed = replace(report, planned_rows=(), factual_rows=(replace(plan, status="Факт"),))
+        for status, snapshot in (("Не подтверждено", rejected), ("Факт", confirmed)):
+            adapter.publish(snapshot)
+            self.assertEqual(
+                [
+                    {
+                        "updateCells": {
+                            "start": {"sheetId": 42, "rowIndex": 11, "columnIndex": 7},
+                            "rows": [{"values": [{"userEnteredValue": {"stringValue": status}}]}],
+                            "fields": "userEnteredValue",
+                        }
+                    }
+                ],
+                last_operations(),
+            )

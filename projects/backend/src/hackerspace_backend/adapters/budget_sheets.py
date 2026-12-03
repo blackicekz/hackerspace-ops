@@ -1,5 +1,7 @@
+import hashlib
 import json
 from collections.abc import Callable
+from typing import Any
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -84,3 +86,137 @@ class GoogleSheetsJournal:
                 },
             )
         )
+
+
+def _read(request: Request) -> dict[str, Any]:
+    with urlopen(request, timeout=30) as response:
+        result = json.load(response)
+    return dict(result)
+
+
+class GoogleSheetsAppendJournal:
+    """Synchronize bot-owned journal rows using notes in the status column."""
+
+    def __init__(
+        self,
+        spreadsheet_id: str,
+        sheet_id: int,
+        access_token: Callable[[], str],
+        *,
+        read: Callable[[Request], dict[str, Any]] = _read,
+        post: Callable[[Request], None] = _post,
+    ) -> None:
+        self._url = (
+            f"https://sheets.googleapis.com/v4/spreadsheets/{quote(spreadsheet_id, safe='')}"
+        )
+        self._sheet_id = sheet_id
+        self._access_token = access_token
+        self._read = read
+        self._post = post
+
+    def _request(self, endpoint: str, body: dict[str, Any]) -> Request:
+        return Request(
+            self._url + endpoint,
+            data=json.dumps(body, ensure_ascii=False).encode(),
+            headers={
+                "Authorization": f"Bearer {self._access_token()}",
+                "Content-Type": "application/json",
+            },
+        )
+
+    def publish(self, report: IncomingReport) -> None:
+        grid = self._read(
+            self._request(
+                ":getByDataFilter?fields=sheets(properties(sheetId),data(startRow,rowData(values(note,"
+                "userEnteredValue))))",
+                {
+                    "dataFilters": [
+                        {
+                            "gridRange": {
+                                "sheetId": self._sheet_id,
+                                "startColumnIndex": 7,
+                                "endColumnIndex": 8,
+                            }
+                        }
+                    ],
+                    "includeGridData": True,
+                },
+            )
+        )
+        existing: dict[str, tuple[int, str]] = {}
+        sheets = grid.get("sheets", [])
+        if len(sheets) != 1 or sheets[0]["properties"]["sheetId"] != self._sheet_id:
+            raise ValueError("journal sheet mismatch")
+        for block in sheets[0].get("data", []):
+            for index, row in enumerate(block.get("rowData", []), block.get("startRow", 0)):
+                cells = row.get("values", [])
+                if not cells:
+                    continue
+                cell = cells[0]
+                note = cell.get("note", "")
+                if note.startswith("space-budget:"):
+                    if note in existing:
+                        raise ValueError("duplicate bot row identity in journal")
+                    existing[note] = (
+                        index,
+                        cell.get("userEnteredValue", {}).get("stringValue", ""),
+                    )
+
+        published_cases = {
+            note.split(":", 2)[1] for note, (_, status) in existing.items() if status == "Факт"
+        }
+        pending: dict[str, list[dict[str, Any]]] = {}
+        statuses: dict[str, str] = {}
+        factual_cases = {row.case_id for row in report.factual_rows}
+        for row in (*report.planned_rows, *report.factual_rows):
+            identity = json.dumps(
+                [row.position, row.amount, row.target_month.isoformat(), row.purpose]
+            )
+            note = f"space-budget:{row.case_id}:{hashlib.sha256(identity.encode()).hexdigest()}"
+            statuses[note] = row.status
+            if note not in existing and row.case_id not in published_cases:
+                cells = [
+                    {
+                        "userEnteredValue": {
+                            "stringValue" if isinstance(value, str) else "numberValue": value
+                        }
+                    }
+                    for value in row.cells()
+                ]
+                cells[7]["note"] = note
+                pending[note] = cells
+
+        operations: list[dict[str, Any]] = []
+        for note, (index, previous) in existing.items():
+            if previous != "План":
+                continue
+            case_id = note.split(":", 2)[1]
+            status = statuses.get(note)
+            if status is None and case_id in report.rejected_cases | factual_cases:
+                status = "Не подтверждено"
+            if status and status != previous:
+                operations.append(
+                    {
+                        "updateCells": {
+                            "start": {
+                                "sheetId": self._sheet_id,
+                                "rowIndex": index,
+                                "columnIndex": 7,
+                            },
+                            "rows": [{"values": [{"userEnteredValue": {"stringValue": status}}]}],
+                            "fields": "userEnteredValue",
+                        }
+                    }
+                )
+        if pending:
+            operations.append(
+                {
+                    "appendCells": {
+                        "sheetId": self._sheet_id,
+                        "rows": [{"values": cells} for cells in pending.values()],
+                        "fields": "userEnteredValue,note",
+                    }
+                }
+            )
+        if operations:
+            self._post(self._request(":batchUpdate", {"requests": operations}))

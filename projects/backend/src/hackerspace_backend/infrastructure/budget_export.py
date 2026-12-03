@@ -9,7 +9,10 @@ from datetime import date
 from pathlib import Path
 from time import sleep
 
-from hackerspace_backend.adapters.budget_sheets import GoogleSheetsJournal
+from hackerspace_backend.adapters.budget_sheets import (
+    GoogleSheetsAppendJournal,
+    GoogleSheetsJournal,
+)
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget_reports import IncomingReport, project_incoming
 
@@ -31,7 +34,14 @@ class JournalSync:
 
     def run_once(self, *, force: bool = False) -> bool:
         report = self._projection()
-        contents = json.dumps([row.cells() for row in report.factual_rows], ensure_ascii=False)
+        contents = json.dumps(
+            [
+                [(row.case_id, row.position, row.cells()) for row in report.planned_rows],
+                [(row.case_id, row.position, row.cells()) for row in report.factual_rows],
+                sorted(report.rejected_cases),
+            ],
+            ensure_ascii=False,
+        )
         fingerprint = hashlib.sha256(contents.encode()).hexdigest()
         if not force and self._store.projection_checkpoint(self._destination) == fingerprint:
             return False
@@ -54,6 +64,7 @@ def main() -> None:
     parser.add_argument("catalog", type=Path, help="JSON with payment names and period labels")
     parser.add_argument("spreadsheet_id")
     parser.add_argument("projection_tab_id", type=int)
+    parser.add_argument("--append-journal", action="store_true")
     parser.add_argument("--watch", type=int, metavar="SECONDS", help="poll for journal changes")
     parser.add_argument(
         "--access-token-file", type=Path, help="read a fresh OAuth token per request"
@@ -76,7 +87,7 @@ def main() -> None:
                 for month, label in catalog["period_labels"].items()
             },
             refunds=refunds,
-            include_plan=False,
+            include_plan=arguments.append_journal,
         )
 
     token_path: Path | None = arguments.access_token_file
@@ -86,10 +97,11 @@ def main() -> None:
             return token_path.read_text(encoding="utf-8").strip()
         return os.environ["GOOGLE_SHEETS_ACCESS_TOKEN"]
 
-    sheet = GoogleSheetsJournal(arguments.spreadsheet_id, arguments.projection_tab_id, access_token)
+    sheet_type = GoogleSheetsAppendJournal if arguments.append_journal else GoogleSheetsJournal
+    sheet = sheet_type(arguments.spreadsheet_id, arguments.projection_tab_id, access_token)
     sync = JournalSync(
         store,
-        f"{arguments.spreadsheet_id}:{arguments.projection_tab_id}",
+        f"{arguments.spreadsheet_id}:{arguments.projection_tab_id}:{arguments.append_journal}",
         projection,
         sheet.publish,
     )
