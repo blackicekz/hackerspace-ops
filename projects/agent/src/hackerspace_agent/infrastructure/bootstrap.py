@@ -104,6 +104,9 @@ def build_application(
                     return
                 trace("telegram.turn.complete", elapsed_ms=int((monotonic() - started) * 1000))
 
+        async def handle_group_budget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            await budget.handle_group(update, context.bot)
+
         async def accept_budget_notice(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             await budget.accept_notice(update)
 
@@ -134,6 +137,14 @@ def build_application(
                 & ~filters.COMMAND
                 & (filters.TEXT | filters.PHOTO | filters.Document.ALL),
                 handle_budget,
+            )
+        )
+        application.add_handler(
+            MessageHandler(
+                filters.ChatType.GROUPS
+                & ~filters.COMMAND
+                & (filters.Entity("mention") | filters.CaptionEntity("mention")),
+                handle_group_budget,
             )
         )
     return application

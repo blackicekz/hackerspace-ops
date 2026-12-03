@@ -1,0 +1,45 @@
+import logging
+
+from hackerspace_backend.application.budget import Budget, BudgetTurn, InabilityReason
+
+from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
+from hackerspace_agent.budget_trace import trace
+from hackerspace_agent.resources import RESOURCES_SCREEN
+
+_GROUP_ARGUMENTS: dict[str, Json] = {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": False,
+}
+GROUP_TOOLS = (
+    Tool("show_resources", "Read public resources and contact links.", _GROUP_ARGUMENTS),
+    Tool("read_balance", "Read the aggregate balance of the hackerspace.", _GROUP_ARGUMENTS),
+)
+
+
+class GroupBudgetBridge:
+    """Expose only aggregate and public facts to a resident group turn."""
+
+    def __init__(self, budget: Budget, turn: BudgetTurn, private_chat_url: str) -> None:
+        self._budget = budget
+        self._turn = turn
+        self._private_chat_url = private_chat_url
+
+    async def read_context(self) -> dict[str, Json]:
+        return {"scope": "resident_group", "private_chat_url": self._private_chat_url}
+
+    async def execute(self, call: Call) -> ToolResult:
+        if call.name == "show_resources":
+            return ToolResult(Outcome.OK, {"directory": RESOURCES_SCREEN})
+        if call.name == "read_balance":
+            try:
+                snapshot = self._budget.recent_transactions(self._turn, count=1)
+            except (OSError, ValueError) as error:
+                trace("backend.group_balance_error", level=logging.ERROR, error=error)
+                return ToolResult(Outcome.FAILED, {})
+            return ToolResult(Outcome.OK, {"balance_kzt": snapshot.balance})
+        return ToolResult(Outcome.UNSUPPORTED, {})
+
+    async def report_inability(self, reason: Outcome) -> None:
+        self._budget.report_inability(self._turn, InabilityReason(reason.value))

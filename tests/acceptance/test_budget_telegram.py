@@ -9,9 +9,15 @@ from uuid import uuid4
 from hackerspace_agent.budget_loop import BudgetLoop, Call, ChatMessage, Json, Reply, Unsupported
 from hackerspace_agent.infrastructure.bootstrap import build_application
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
+from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget, _typing
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn, ReceiptEvidence
+from hackerspace_backend.application.budget_journal import (
+    JournalSnapshot,
+    JournalTransaction,
+    JournalView,
+)
 from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose
 from telegram import Bot, Message, Update
 from telegram.constants import ChatAction
@@ -125,6 +131,77 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             window = reopened.chat_history(201, before=233)
             self.assertEqual(30, len(window))
             self.assertEqual(("user", "203"), window[0])
+
+    async def test_resident_group_only_passes_tagged_consented_text_to_limited_agent(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            store.accept_provider_notice(201)
+            roles = BudgetRoles(202, 203, 204)
+            snapshot = JournalSnapshot(
+                168775, (JournalTransaction(date(2026, 12, 1), ("private-row",)),)
+            )
+            budget = Budget(
+                store,
+                TestIds(),
+                store,
+                roles,
+                frozenset({"space"}),
+                journal=JournalView(lambda: snapshot, store.journal_revision),
+            )
+            model = ScriptedModel(
+                Call("read_balance", {}, "balance"),
+                Reply("В кассе 168 775 ₸."),
+                Call("confirm_receipt", {}, "not-available"),
+            )
+            private_model = ScriptedModel()
+            runtime = TelegramBudget(
+                budget,
+                store,
+                BudgetLoop(private_model, BUDGET_TOOLS),
+                TestReceiptReader(),
+                -100123,
+                roles.accountant_id,
+                group_loop=BudgetLoop(model, GROUP_TOOLS),
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.username = "BlackIceGhostBot"
+
+            def group_message(
+                *,
+                mentions: tuple[str, ...] = ("@BlackIceGhostBot",),
+                attachment: bool = False,
+                actor: int = 201,
+                chat: int = -100123,
+            ) -> MagicMock:
+                update = private_update(8, "@BlackIceGhostBot Какой баланс?", actor=actor)
+                update.message.chat.type = "supergroup"
+                update.message.chat_id = chat
+                update.message.effective_attachment = object() if attachment else None
+                update.message.parse_entities.return_value = dict(enumerate(mentions))
+                return update
+
+            for ignored in (group_message(mentions=()), group_message(chat=-100999)):
+                await runtime.handle_group(ignored, bot)
+                ignored.message.reply_text.assert_not_called()
+            attachment = group_message(attachment=True)
+            await runtime.handle_group(attachment, bot)
+            self.assertIn("личке", attachment.message.reply_text.await_args.args[0])
+            rejected_consent = group_message(actor=999)
+            await runtime.handle_group(rejected_consent, bot)
+            self.assertIn("/budget_accept", rejected_consent.message.reply_text.await_args.args[0])
+            self.assertEqual([], model.requests)
+
+            question = group_message()
+            await runtime.handle_group(question, bot)
+            self.assertEqual({"balance_kzt": 168775}, model.received_exchanges[1][0].result.data)
+            self.assertEqual("resident_group", model.contexts[0]["scope"])
+            self.assertEqual((), model.requests[0].history)
+            self.assertEqual("В кассе 168 775 ₸.", question.message.reply_text.await_args.args[0])
+            await runtime.handle_group(group_message(), bot)
+            self.assertEqual((), store.snapshot())
+            self.assertEqual([], private_model.requests)
+            self.assertEqual((), store.chat_history(-100123, before=1000))
+            bot.get_file.assert_not_called()
 
     async def test_reply_resumes_case_after_reopen_and_delivers_refusal(self) -> None:
         with TemporaryDirectory() as directory:

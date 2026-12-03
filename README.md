@@ -231,6 +231,15 @@ outside the exporter become visible on the next refresh. The journal screen
 is available to residents, the accountant and the bot administrator.
 
 
+### Questions in the resident chat
+
+Tag the bot in the configured resident chat to ask about Black Ice, public
+resources or the aggregate balance. The group agent can read the directory
+and aggregate balance. It receives neither the transaction list nor private
+chat history, and group messages are excluded from stored dialogue history.
+For personal questions and tagged attachments, the bot directs the sender to
+its private chat. Group model answers use the same `/budget_accept` opt-in.
+
 ### Budget bot logs
 
 Use `docker compose logs --timestamps bot` and search for the reference in the

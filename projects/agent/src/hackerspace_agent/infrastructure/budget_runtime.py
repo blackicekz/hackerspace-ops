@@ -15,6 +15,7 @@ from hackerspace_agent.adapters.budget_codex import CodexBudget
 from hackerspace_agent.adapters.codex_oauth import CodexOAuth
 from hackerspace_agent.budget_loop import BudgetLoop
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
+from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
 from hackerspace_agent.infrastructure.config import BudgetConfig, ConfigurationError
 
@@ -76,4 +77,5 @@ def build_budget(config: BudgetConfig) -> TelegramBudget:
         provider,
         config.resident_chat_id,
         config.accountant_id,
+        group_loop=BudgetLoop(provider, GROUP_TOOLS),
     )

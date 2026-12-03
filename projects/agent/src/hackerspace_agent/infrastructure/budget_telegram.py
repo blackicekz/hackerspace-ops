@@ -15,6 +15,7 @@ from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+    MessageEntity,
     ReplyParameters,
     Update,
 )
@@ -22,8 +23,9 @@ from telegram.constants import ChatAction
 from telegram.error import TelegramError
 
 from hackerspace_agent.budget_loop import BudgetLoop, ChatMessage, Json, Outcome, Request
-from hackerspace_agent.budget_trace import trace
+from hackerspace_agent.budget_trace import correlate, trace
 from hackerspace_agent.infrastructure.budget_bridge import BudgetBridge
+from hackerspace_agent.infrastructure.budget_group import GroupBudgetBridge
 
 _LOG = logging.getLogger(__name__)
 _NOTICE = (
@@ -77,6 +79,8 @@ class TelegramBudget:
         receipts: ReceiptReader,
         resident_chat_id: int,
         accountant_id: int,
+        *,
+        group_loop: BudgetLoop | None = None,
     ) -> None:
         self._budget = budget
         self._store = store
@@ -84,6 +88,7 @@ class TelegramBudget:
         self._receipts = receipts
         self._resident_chat_id = resident_chat_id
         self._accountant_id = accountant_id
+        self._group_loop = group_loop
 
     async def accept_notice(self, update: Update) -> None:
         message = update.message
@@ -126,6 +131,56 @@ class TelegramBudget:
             f"от {case.evidence.paid_on:%d.%m.%Y}. Ответьте на это сообщение с решением."
         )
         self._store.bind_message(_reference(reply.chat_id, reply.message_id), case.payment.id)
+
+    async def handle_group(self, update: Update, bot: Bot) -> None:
+        message = update.message
+        if (
+            self._group_loop is None
+            or message is None
+            or message.chat_id != self._resident_chat_id
+            or message.chat.type not in {"group", "supergroup"}
+            or message.from_user is None
+            or message.from_user.is_bot
+        ):
+            return
+        entities = (
+            message.parse_entities([MessageEntity.MENTION])
+            if message.text is not None
+            else message.parse_caption_entities([MessageEntity.MENTION])
+        )
+        mention = f"@{bot.username}"
+        if not any(text.casefold() == mention.casefold() for text in entities.values()):
+            return
+
+        with correlate(_reference(message.chat_id, message.message_id)):
+            trace("telegram.group_turn_start")
+            private_url = f"https://t.me/{bot.username}"
+            if message.effective_attachment is not None:
+                await message.reply_text(
+                    f"Понял, милый человек. Такие вложения лучше обсудить в личке: {private_url}",
+                    do_quote=False,
+                )
+                return
+            if not self._store.has_provider_notice(message.from_user.id):
+                await message.reply_text(
+                    f"Милый человек, открой личку со мной и отправь /budget_accept. "
+                    f"Ответы на вопросы в чате я готовлю с помощью OpenAI Codex. {private_url}",
+                    do_quote=False,
+                )
+                return
+
+            text = message.text or ""
+            turn = BudgetTurn(
+                message.from_user.id,
+                _reference(message.chat_id, message.message_id),
+                is_resident=True,
+            )
+            bridge = GroupBudgetBridge(self._budget, turn, private_url)
+            async with _typing(bot, message.chat_id):
+                result = await self._group_loop.run(Request(text), bridge)
+            await message.reply_text(result.reply, disable_web_page_preview=True, do_quote=False)
+            await self.deliver_notifications(bot)
+            trace("telegram.group_reply_delivered", outcome=result.inability or "replied")
 
     async def handle(self, update: Update, bot: Bot) -> None:
         message = update.message
