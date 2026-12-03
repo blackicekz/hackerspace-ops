@@ -207,3 +207,21 @@ and journal exporter should use the same SQLite database so completed writes
 invalidate the reader's ten-minute cache across processes. Changes made
 outside the exporter become visible on the next refresh. The journal screen
 is available to residents, the accountant and the bot administrator.
+
+
+### Budget bot logs
+
+Use `docker compose logs --timestamps bot` and search for the reference in the
+administrator notification, for example `source=telegram:123:19`. At
+`HACKERSPACE_LOG_LEVEL=INFO`, logs show Telegram handling, receipt extraction,
+model steps, backend tool outcomes, reply and notification delivery. A
+`turn.inability` event distinguishes `model_declined`, `unknown_tool`,
+`backend_outcome`, `model_unavailable`, `permission_denied` and `step_limit`.
+Callback events include the linked payment ID when available. Codex failures
+show the HTTP status, stream event type or a safe exception type and location.
+
+Trace entries contain Telegram message references and internal payment IDs.
+Keep access to the logs limited to operators. Entries omit message and receipt
+contents, tool arguments, provider response bodies and exception messages.
+Compose rotates the bot logs at 10 MB and keeps up to five files per container.
+Recreating the container starts a new log history.

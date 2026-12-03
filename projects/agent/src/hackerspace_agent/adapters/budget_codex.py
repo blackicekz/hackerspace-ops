@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import logging
 import subprocess
 from collections.abc import Callable
 from dataclasses import asdict
@@ -24,6 +25,7 @@ from hackerspace_agent.budget_loop import (
     Tool,
     Unsupported,
 )
+from hackerspace_agent.budget_trace import trace
 
 _ACTION_FIELDS: dict[str, Json] = {
     "kind": {"type": "string", "enum": ["call", "reply", "unsupported"]},
@@ -94,6 +96,7 @@ class CodexBudget:
                 case _:
                     raise ValueError("unknown Codex action")
         except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+            trace("codex.action_error", level=logging.ERROR, error=error)
             raise ModelUnavailable("Codex action was unavailable") from error
 
     def _structured(
@@ -172,5 +175,12 @@ class CodexBudget:
         try:
             with TemporaryDirectory() as directory:
                 return await asyncio.to_thread(extract_receipt, Path(directory))
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError, ModelUnavailable):
+        except (
+            OSError,
+            subprocess.SubprocessError,
+            ValueError,
+            KeyError,
+            ModelUnavailable,
+        ) as error:
+            trace("codex.receipt_error", level=logging.ERROR, error=error)
             return {"status": "unavailable"}

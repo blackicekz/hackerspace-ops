@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import time
 from collections.abc import Callable
@@ -6,8 +7,11 @@ from fcntl import LOCK_EX, flock
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from hackerspace_agent.budget_trace import trace
 
 _CODEX_URL = "https://chatgpt.com/backend-api/codex/responses"
 _TOKEN_URL = "https://auth.openai.com/oauth/token"
@@ -39,7 +43,9 @@ class CodexOAuth:
             if values["account_id"] != self._account:
                 raise ValueError("Codex account differs from configured account")
             if values["expires"] - int(time.time() * 1000) < 60_000:
+                trace("codex.oauth_refresh.start")
                 values = self._refresh(values["refresh"])
+                trace("codex.oauth_refresh.complete")
             token = values["access"]
             if not isinstance(token, str) or not token or "\n" in token or "\r" in token:
                 raise ValueError("invalid Codex access token")
@@ -75,7 +81,11 @@ class CodexOAuth:
     def respond(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             return self._respond(payload)
-        except (OSError, ValueError, TypeError, KeyError):
+        except HTTPError as error:
+            trace("codex.http_error", level=logging.ERROR, status=error.code)
+            raise ValueError("Codex OAuth request failed") from None
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            trace("codex.error", level=logging.ERROR, error=error)
             raise ValueError("Codex OAuth request failed") from None
 
     def _respond(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -106,5 +116,6 @@ class CodexOAuth:
                             return result
                         break
                     if event_type in {"response.failed", "response.incomplete", "error"}:
+                        trace("codex.stream_error", level=logging.ERROR, kind=event_type)
                         break
         raise ValueError("Codex stream did not finish")

@@ -1,3 +1,4 @@
+import logging
 from dataclasses import replace
 from datetime import date
 
@@ -14,6 +15,7 @@ from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, R
 from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLimit, RefundLine
 
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
+from hackerspace_agent.budget_trace import trace
 from hackerspace_agent.resources import RESOURCES_SCREEN
 
 
@@ -522,7 +524,8 @@ class BudgetBridge:
                 "Получатель в чеке отличается от реквизитов спейса. "
                 "Вы уверены, что это правильная квитанция?",
             )
-        except OSError:
+        except OSError as error:
+            trace("backend.io_error", level=logging.ERROR, error=error)
             return ToolResult(Outcome.FAILED, {})
         except (ValueError, KeyError) as error:
             return ToolResult(Outcome.CLARIFY, {"detail": str(error)})

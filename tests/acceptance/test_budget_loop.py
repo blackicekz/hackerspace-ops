@@ -6,6 +6,7 @@ from hackerspace_agent.budget_loop import (
     Call,
     Exchange,
     Json,
+    ModelUnavailable,
     Outcome,
     Reply,
     Request,
@@ -13,6 +14,7 @@ from hackerspace_agent.budget_loop import (
     ToolResult,
     Unsupported,
 )
+from hackerspace_agent.budget_trace import correlate
 
 
 class ScriptedModel:
@@ -76,3 +78,48 @@ class BudgetLoopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([Outcome.FORBIDDEN], backend.alerts)
         self.assertEqual([call], backend.calls)
         self.assertEqual([0], model.history_sizes)
+
+    async def test_trace_distinguishes_unsupported_outcomes_without_logging_payloads(self) -> None:
+        actions = (
+            (Unsupported(), "model_declined"),
+            (Call("private-unregistered-name", {}, "call-1"), "unknown_tool"),
+            (Call("record_claim", {"memo": "private-memo"}, "call-2"), "backend_outcome"),
+        )
+        tools = (Tool("record_claim", "Record a receipt", {}),)
+        for action, cause in actions:
+            with self.subTest(cause=cause):
+                backend = TestBackend(Outcome.UNSUPPORTED)
+                with (
+                    self.assertLogs("hackerspace_agent.budget") as logs,
+                    correlate("telegram:123:19"),
+                ):
+                    result = await BudgetLoop(ScriptedModel(action), tools).run(
+                        Request("private-text"), backend
+                    )
+                output = "\n".join(logs.output)
+                self.assertEqual(Outcome.UNSUPPORTED, result.inability)
+                self.assertIn(f"cause={cause}", output)
+                self.assertTrue(all("source=telegram:123:19" in line for line in logs.output))
+                self.assertNotIn("private-", output)
+
+    async def test_model_error_log_keeps_exception_type_and_omits_message(self) -> None:
+        class UnavailableModel(ScriptedModel):
+            async def next_action(
+                self,
+                request: Request,
+                context: dict[str, Json],
+                tools: tuple[Tool, ...],
+                exchanges: tuple[Exchange, ...],
+            ) -> Call | Reply | Unsupported:
+                raise ModelUnavailable("private-provider-error")
+
+        with self.assertLogs("hackerspace_agent.budget", level="ERROR") as logs:
+            result = await BudgetLoop(UnavailableModel(), ()).run(
+                Request("test"), TestBackend(Outcome.OK)
+            )
+        output = "\n".join(logs.output)
+        self.assertEqual(Outcome.FAILED, result.inability)
+        self.assertIn("stage=model", output)
+        self.assertIn("error_type=ModelUnavailable", output)
+        self.assertIn("cause=model_unavailable", output)
+        self.assertNotIn("private-provider-error", output)

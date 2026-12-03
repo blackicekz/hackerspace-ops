@@ -1,4 +1,5 @@
 import logging
+from time import monotonic
 from typing import Any
 
 from telegram import Update
@@ -13,6 +14,7 @@ from telegram.ext import (
 )
 
 from hackerspace_agent.adapters.telegram_bootstrap import BootstrapCommand, reply_for
+from hackerspace_agent.budget_trace import correlate, trace
 from hackerspace_agent.infrastructure.budget_runtime import build_budget
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
 from hackerspace_agent.infrastructure.config import load_bot_config, load_budget_config
@@ -23,14 +25,13 @@ def build_application(
     token: str, test_chat_id: int, budget: TelegramBudget | None = None
 ) -> Application[Any, Any, Any, Any, Any, Any]:
     builder = ApplicationBuilder().token(token)
-    if budget is not None:
 
-        async def resume_budget_notifications(
-            application: Application[Any, Any, Any, Any, Any, Any],
-        ) -> None:
+    async def on_start(application: Application[Any, Any, Any, Any, Any, Any]) -> None:
+        if budget is not None:
             await budget.deliver_notifications(application.bot)
+        trace("telegram.initialized", budget="enabled" if budget else "disabled")
 
-        builder.post_init(resume_budget_notifications)
+    builder.post_init(on_start)
     application = builder.build()
 
     async def handle(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
@@ -61,13 +62,31 @@ def build_application(
         elif message.chat.type in {"group", "supergroup"}:
             await message.reply_text(f"ID этого чата: {message.chat_id}")
 
+    async def log_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message if isinstance(update, Update) else None
+        source = f"telegram:{message.chat_id}:{message.message_id}" if message else "-"
+        with correlate(source):
+            trace("telegram.handler_error", level=logging.ERROR, error=context.error)
+
+    application.add_error_handler(log_error)
     application.add_handler(CommandHandler(["start", "help"], handle))
     application.add_handler(CommandHandler("getmyid", show_my_id))
     application.add_handler(CommandHandler("resources", show_resources))
     if budget is not None:
 
         async def handle_budget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-            await budget.handle(update, context.bot)
+            message = update.effective_message
+            if message is None:
+                return
+            with correlate(f"telegram:{message.chat_id}:{message.message_id}"):
+                started = monotonic()
+                trace("telegram.turn.start")
+                try:
+                    await budget.handle(update, context.bot)
+                except Exception as error:
+                    trace("telegram.turn.error", level=logging.ERROR, error=error)
+                    return
+                trace("telegram.turn.complete", elapsed_ms=int((monotonic() - started) * 1000))
 
         async def accept_budget_notice(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             await budget.accept_notice(update)
@@ -77,7 +96,16 @@ def build_application(
             await budget.select_case(update, context.bot, " ".join(args) if args else None)
 
         async def budget_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-            await budget.handle_decision_button(update, context.bot)
+            query = update.callback_query
+            if query is not None:
+                with correlate(f"telegram-callback:{query.id}"):
+                    trace("telegram.callback.start")
+                    try:
+                        await budget.handle_decision_button(update, context.bot)
+                    except Exception as error:
+                        trace("telegram.callback.error", level=logging.ERROR, error=error)
+                        return
+                    trace("telegram.callback.complete")
 
         application.add_handler(
             CallbackQueryHandler(budget_button, pattern=r"^budget:(yes|no):[a-f0-9]{24}$")
@@ -97,8 +125,13 @@ def build_application(
 
 def run() -> None:
     config = load_bot_config()
-    logging.basicConfig(level=config.log_level)
+    logging.basicConfig(
+        level=config.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s"
+    )
+    for noisy_logger in ("httpx", "httpcore", "telegram"):
+        logging.getLogger(noisy_logger).setLevel(logging.WARNING)
     budget_config = load_budget_config()
     budget = build_budget(budget_config) if budget_config is not None else None
     application = build_application(config.telegram_bot_token, config.test_chat_id, budget)
+    trace("telegram.polling_start", budget="enabled" if budget else "disabled")
     application.run_polling(allowed_updates=["message", "callback_query"])

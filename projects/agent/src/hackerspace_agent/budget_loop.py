@@ -1,6 +1,10 @@
+import logging
 from dataclasses import dataclass
 from enum import StrEnum
+from time import monotonic
 from typing import Protocol
+
+from hackerspace_agent.budget_trace import trace
 
 type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
 
@@ -108,27 +112,66 @@ class BudgetLoop:
     async def run(self, request: Request, backend: BoundBackend) -> TurnResult:
         exchanges: list[Exchange] = []
         reason = Outcome.FAILED
+        cause = "step_limit"
+        stage = "context"
+        step = 0
+        trace("context.start")
         try:
             context = await backend.read_context()
-            for _ in range(self._max_steps):
+            trace("context.complete")
+            for step in range(1, self._max_steps + 1):
+                stage = "model"
+                started = monotonic()
+                trace("model.start", step=step)
                 action = await self._model.next_action(
                     request, context, self._tools, tuple(exchanges)
                 )
+                trace(
+                    "model.complete",
+                    step=step,
+                    action=type(action).__name__,
+                    elapsed_ms=int((monotonic() - started) * 1000),
+                )
                 if isinstance(action, Reply):
                     return TurnResult(action.text, tuple(exchanges))
-                if isinstance(action, Unsupported) or action.name not in self._tool_names:
-                    reason = Outcome.UNSUPPORTED
+                if isinstance(action, Unsupported):
+                    reason, cause = Outcome.UNSUPPORTED, "model_declined"
                     break
+                if action.name not in self._tool_names:
+                    reason, cause = Outcome.UNSUPPORTED, "unknown_tool"
+                    break
+                stage = "backend"
+                started = monotonic()
+                trace("tool.start", step=step, tool=action.name)
                 result = await backend.execute(action)
+                trace(
+                    "tool.complete",
+                    step=step,
+                    tool=action.name,
+                    outcome=result.outcome,
+                    elapsed_ms=int((monotonic() - started) * 1000),
+                )
                 exchanges.append(Exchange(action, result))
                 if result.display is not None and result.outcome in {Outcome.OK, Outcome.CLARIFY}:
                     return TurnResult(result.display, tuple(exchanges))
                 if result.outcome in _TERMINAL_OUTCOMES:
-                    reason = result.outcome
+                    reason, cause = result.outcome, "backend_outcome"
                     break
-        except PermissionError:
-            reason = Outcome.FORBIDDEN
-        except ModelUnavailable:
-            reason = Outcome.FAILED
+        except PermissionError as error:
+            reason, cause = Outcome.FORBIDDEN, "permission_denied"
+            trace("step.error", level=logging.WARNING, stage=stage, step=step, error=error)
+        except ModelUnavailable as error:
+            reason, cause = Outcome.FAILED, "model_unavailable"
+            trace("step.error", level=logging.ERROR, stage=stage, step=step, error=error)
+        except Exception as error:
+            trace("step.error", level=logging.ERROR, stage=stage, step=step, error=error)
+            raise
+        trace(
+            "turn.inability",
+            level=logging.ERROR if reason is Outcome.FAILED else logging.WARNING,
+            outcome=reason,
+            cause=cause,
+            step=step,
+        )
         await backend.report_inability(reason)
         return TurnResult(_FAILURE_REPLIES[reason], tuple(exchanges), reason)
