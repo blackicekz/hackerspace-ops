@@ -121,7 +121,7 @@ class BudgetLoop:
                     break
                 result = await backend.execute(action)
                 exchanges.append(Exchange(action, result))
-                if result.outcome is Outcome.OK and result.display is not None:
+                if result.display is not None and result.outcome in {Outcome.OK, Outcome.CLARIFY}:
                     return TurnResult(result.display, tuple(exchanges))
                 if result.outcome in _TERMINAL_OUTCOMES:
                     reason = result.outcome

@@ -113,6 +113,11 @@ administrator of that chat for membership lookups. Set
 `HACKERSPACE_BUDGET_RECIPIENTS` to the comma-separated references that identify
 the space as the recipient on supported receipts.
 
+For receipt destination checks, configure the receiving phone and known display
+name as comma-separated references. The full phone or account printed on a
+receipt takes precedence over the name. A mismatch prompts the user to check
+the receipt before any claim can be recorded.
+
 The budget agent calls Codex directly with the bot's own OAuth credential
 cache. Set `HACKERSPACE_CODEX_CREDENTIAL_CACHE` to a private JSON file with
 `access`, `refresh`, `expires` (Unix milliseconds) and `account_id`, and set

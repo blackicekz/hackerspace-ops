@@ -194,7 +194,9 @@ class OpenAIBudget:
                         "Return date as YYYY-MM-DD and currency as an ISO 4217 code. "
                         "Return amount as digits without spaces or currency symbols. "
                         "Use null for fractional or ambiguous amounts. "
-                        "Keep recipient and transaction ID as printed."
+                        "Keep recipient name and transaction ID as printed. "
+                        "Extract the full recipient phone/account into recipient_account, "
+                        "including fields labelled Куда. Never use sender or masked numbers."
                     ),
                     "input": [{"role": "user", "content": [attachment]}],
                     "text": {
@@ -212,6 +214,7 @@ class OpenAIBudget:
                                         "date",
                                         "sender",
                                         "recipient",
+                                        "recipient_account",
                                         "transaction_ref",
                                     )
                                 },
@@ -221,6 +224,7 @@ class OpenAIBudget:
                                     "date",
                                     "sender",
                                     "recipient",
+                                    "recipient_account",
                                     "transaction_ref",
                                 ],
                                 "additionalProperties": False,

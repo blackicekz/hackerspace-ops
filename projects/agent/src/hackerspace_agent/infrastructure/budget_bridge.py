@@ -7,6 +7,7 @@ from hackerspace_backend.application.budget import (
     BudgetTurn,
     InabilityReason,
     ReceiptEvidence,
+    RecipientMismatch,
 )
 from hackerspace_backend.domain.budget_expense import ExpensePurpose
 from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, ReceiptStatus
@@ -245,7 +246,7 @@ def _receipt_evidence(
     return ReceiptEvidence(
         int(amount),
         date.fromisoformat(_required_text(attachment, "date")),
-        _text(attachment, "recipient"),
+        _text(attachment, "recipient_account") or _text(attachment, "recipient"),
         _text(attachment, "transaction_ref"),
         _text(attachment, "sender"),
         currency,
@@ -514,6 +515,13 @@ class BudgetBridge:
                     return ToolResult(Outcome.UNSUPPORTED, {})
         except PermissionError:
             return ToolResult(Outcome.FORBIDDEN, {})
+        except RecipientMismatch:
+            return ToolResult(
+                Outcome.CLARIFY,
+                {"reason": "recipient_mismatch"},
+                "Получатель в чеке отличается от реквизитов спейса. "
+                "Вы уверены, что это правильная квитанция?",
+            )
         except OSError:
             return ToolResult(Outcome.FAILED, {})
         except (ValueError, KeyError) as error:

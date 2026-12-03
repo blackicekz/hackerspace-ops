@@ -43,7 +43,7 @@ class BudgetApiTest(unittest.TestCase):
             Identifiers(),
             self.store,
             BudgetRoles(accountant_id=2, administrator_id=3, events_lead_id=4),
-            frozenset({"space-recipient"}),
+            frozenset({"space-recipient", "+7 (700) 123-45-67"}),
         )
         self.payment_date = date(2026, 12, 2)
 
@@ -421,8 +421,16 @@ class BudgetApiTest(unittest.TestCase):
         ):
             result = asyncio.run(BudgetBridge(self.budget, turn, attachment).execute(call))
             self.assertEqual(Outcome.CLARIFY, result.outcome)
+        mismatch = {**evidence, "recipient": "space-recipient", "recipient_account": "+77009999999"}
+        result = asyncio.run(BudgetBridge(self.budget, turn, mismatch).execute(call))
+        self.assertEqual(Outcome.CLARIFY, result.outcome)
+        self.assertIn("Вы уверены, что это правильная квитанция?", result.display or "")
         self.assertEqual((), self.store.snapshot())
-        valid = {**evidence, "recipient": "space-recipient", "amount": "26000"}
+        valid = {
+            **evidence,
+            "recipient_account": "8 (700) 123-45-67",
+            "amount": "26000",
+        }
         result = asyncio.run(BudgetBridge(self.budget, turn, valid).execute(call))
         self.assertEqual(Outcome.OK, result.outcome)
         self.assertEqual(26_000, result.data["claimed_amount"])

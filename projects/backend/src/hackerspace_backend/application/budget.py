@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
@@ -172,6 +173,15 @@ class RecipientMismatch(ValueError):
     pass
 
 
+def _recipient_key(value: str) -> str:
+    normalized = " ".join(value.split()).casefold().rstrip(".")
+    if re.fullmatch(r"[+0-9() -]+", normalized):
+        digits = re.sub(r"[^0-9]", "", normalized)
+        if len(digits) == 11 and digits[0] in {"7", "8"}:
+            return "+7" + digits[1:]
+    return normalized
+
+
 class Budget:
     def __init__(
         self,
@@ -187,7 +197,7 @@ class Budget:
         self._identifiers = identifiers
         self._notifications = notifications
         self._roles = roles
-        self._recipient_refs = recipient_refs
+        self._recipient_refs = frozenset(_recipient_key(ref) for ref in recipient_refs)
         self._journal = journal
         self._tariffs = {tariff.id: tariff for tariff in tariffs}
         if len(self._tariffs) != len(tariffs):
@@ -257,8 +267,10 @@ class Budget:
             raise ValueError("use the cash handover operation")
         if not evidence.recipient_ref:
             raise RecipientUnknown("identify the receipt destination")
-        if evidence.recipient_ref not in self._recipient_refs:
+        if _recipient_key(evidence.recipient_ref) not in self._recipient_refs:
             raise RecipientMismatch("receipt destination differs from the space's destination")
+        if _recipient_key(evidence.recipient_ref).startswith("+7"):
+            evidence = replace(evidence, recipient_ref=_recipient_key(evidence.recipient_ref))
         payment = Payment(
             self._identifiers.new_id(),
             evidence.amount,
@@ -287,7 +299,10 @@ class Budget:
             raise ValueError("confirm the selected payment instead of creating a receipt")
         if not evidence.payer_label:
             raise ValueError("identify the payer")
-        if evidence.recipient_ref and evidence.recipient_ref not in self._recipient_refs:
+        if (
+            evidence.recipient_ref
+            and _recipient_key(evidence.recipient_ref) not in self._recipient_refs
+        ):
             raise RecipientMismatch("receipt destination differs from the space's destination")
         decision = ReceiptDecision(
             ReceiptStatus.CONFIRMED,
