@@ -3,6 +3,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from hashlib import sha256
+from re import IGNORECASE, escape, sub
 from time import monotonic
 from typing import Protocol
 from zoneinfo import ZoneInfo
@@ -161,9 +162,15 @@ class TelegramBudget:
         with correlate(_reference(message.chat_id, message.message_id)):
             trace("telegram.group_turn_start")
             private_url = f"https://t.me/{bot.username}"
-            if message.effective_attachment is not None:
+            text = sub(
+                escape(mention) + r"(?!\w)",
+                "",
+                message.text or message.caption or "",
+                flags=IGNORECASE,
+            ).strip()
+            if message.effective_attachment is not None and not text:
                 await message.reply_text(
-                    f"Понял, милый человек. Такие вложения лучше обсудить в личке: {private_url}",
+                    f"Если это квитанция, милый человек, пришли её мне в личку: {private_url}",
                     do_quote=False,
                 )
                 return
@@ -175,7 +182,6 @@ class TelegramBudget:
                 )
                 return
 
-            text = message.text or ""
             turn = BudgetTurn(
                 message.from_user.id,
                 _reference(message.chat_id, message.message_id),

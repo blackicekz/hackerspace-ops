@@ -184,15 +184,22 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 await runtime.handle_group(ignored, bot)
                 ignored.message.reply_text.assert_not_called()
             attachment = group_message(attachment=True)
+            attachment.message.text = None
+            attachment.message.caption = "@BlackIceGhostBot"
+            attachment.message.parse_caption_entities.return_value = {0: "@BlackIceGhostBot"}
             await runtime.handle_group(attachment, bot)
-            self.assertIn("личке", attachment.message.reply_text.await_args.args[0])
+            self.assertIn("личку", attachment.message.reply_text.await_args.args[0])
             rejected_consent = group_message(actor=999)
             await runtime.handle_group(rejected_consent, bot)
             self.assertIn("/budget_accept", rejected_consent.message.reply_text.await_args.args[0])
             self.assertEqual([], model.requests)
 
-            question = group_message()
+            question = group_message(attachment=True)
+            question.message.text = None
+            question.message.caption = "@BlackIceGhostBot Какой баланс?"
+            question.message.parse_caption_entities.return_value = {0: "@BlackIceGhostBot"}
             await runtime.handle_group(question, bot)
+            self.assertEqual("Какой баланс?", model.requests[0].text)
             self.assertEqual({"balance_kzt": 168775}, model.received_exchanges[1][0].result.data)
             self.assertEqual("resident_group", model.contexts[0]["scope"])
             self.assertEqual((), model.requests[0].history)
