@@ -4,6 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
+from hackerspace_backend.adapters.codex_oauth import CodexOAuth
 from hackerspace_backend.application.budget import Budget, BudgetRoles
 from hackerspace_backend.domain.budget_tariff import TariffVersion
 
@@ -40,7 +41,8 @@ def build_budget(config: BudgetConfig) -> TelegramBudget:
         )
     except (ValueError, TypeError, KeyError) as error:
         raise ConfigurationError("Invalid HACKERSPACE_BUDGET_TARIFFS") from error
-    provider = CodexBudget(config.model)
+    oauth = CodexOAuth(Path(config.oauth_cache), config.oauth_account)
+    provider = CodexBudget(config.model, oauth.respond)
     return TelegramBudget(
         service,
         store,

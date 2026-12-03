@@ -11,6 +11,7 @@ from hackerspace_agent.budget_loop import BudgetLoop, Request
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS, BudgetBridge
 from hackerspace_agent.infrastructure.budget_runtime import UuidIdentifierGenerator
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
+from hackerspace_backend.adapters.codex_oauth import CodexOAuth
 from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn
 from hackerspace_backend.application.budget_reports import project_incoming
 from hackerspace_backend.domain.budget_tariff import TariffVersion
@@ -21,7 +22,11 @@ _FIXTURE = Path(__file__).parents[1] / "fixtures/space-budget/mixed-contribution
 @unittest.skipUnless(os.getenv("HACKERSPACE_RUN_BUDGET_LIVE_EVAL") == "1", "live eval is opt-in")
 class BudgetLiveEval(unittest.IsolatedAsyncioTestCase):
     async def test_mixed_contribution_b12_a09(self) -> None:
-        model = os.getenv("HACKERSPACE_BUDGET_MODEL")
+        model = os.getenv("HACKERSPACE_BUDGET_MODEL") or "gpt-6-luna"
+        oauth = CodexOAuth(
+            Path(os.environ["HACKERSPACE_CODEX_CREDENTIAL_CACHE"]),
+            os.environ["HACKERSPACE_CODEX_ACCOUNT_ID"],
+        )
 
         fixture = json.loads(_FIXTURE.read_text(encoding="utf-8"))
         steps = fixture["steps"]
@@ -35,7 +40,7 @@ class BudgetLiveEval(unittest.IsolatedAsyncioTestCase):
             TariffVersion(f"tariff-{index}", name, amount, date(2026, 11, 1))
             for index, (name, amount) in enumerate(fixture["setup"]["tariffs_kzt"].items())
         )
-        loop = BudgetLoop(CodexBudget(model), BUDGET_TOOLS)
+        loop = BudgetLoop(CodexBudget(model, oauth.respond), BUDGET_TOOLS)
 
         with TemporaryDirectory() as directory:
             database = Path(directory) / "budget.sqlite"

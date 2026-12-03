@@ -45,7 +45,9 @@ class BudgetConfig:
     resident_chat_id: int
     recipient_refs: frozenset[str]
     sqlite_path: str
-    model: str | None
+    model: str
+    oauth_cache: str
+    oauth_account: str
     tariffs_json: str = "[]"
 
 
@@ -70,6 +72,8 @@ def load_budget_config(env: Mapping[str, str] | None = None) -> BudgetConfig | N
         resident_chat_id=_require_int(source, "HACKERSPACE_RESIDENT_CHAT_ID"),
         recipient_refs=recipient_refs,
         sqlite_path=_require(source, "HACKERSPACE_BUDGET_DB"),
-        model=source.get("HACKERSPACE_BUDGET_MODEL") or None,
+        model=source.get("HACKERSPACE_BUDGET_MODEL") or "gpt-6-luna",
+        oauth_cache=_require(source, "HACKERSPACE_CODEX_CREDENTIAL_CACHE"),
+        oauth_account=_require(source, "HACKERSPACE_CODEX_ACCOUNT_ID"),
         tariffs_json=source.get("HACKERSPACE_BUDGET_TARIFFS", "[]"),
     )

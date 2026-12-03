@@ -20,7 +20,7 @@ model pass does not establish live model interpretation.
 The deterministic Telegram replay runs in `tests/acceptance/test_budget_telegram.py`.
 The provider evaluation uses a separate SQLite database, feeds one original turn at
 a time and checks the clarification before advancing. Run it on a host with
-Codex CLI signed in to ChatGPT and both Python packages installed. Only the
+the bot OAuth cache, matching account configuration, and both Python packages installed. Only the
 synthetic fixture reaches the provider.
 
 ```sh

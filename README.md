@@ -113,12 +113,17 @@ administrator of that chat for membership lookups. Set
 `HACKERSPACE_BUDGET_RECIPIENTS` to the comma-separated references that identify
 the space as the recipient on supported receipts.
 
-The budget agent uses Codex CLI with ChatGPT OAuth. Install `codex` and
-`pdftoppm` on the bot host and run `codex login` as the account that runs
-the bot. Check the session with `codex login status`. You can set
-`HACKERSPACE_BUDGET_MODEL` to an available model or leave it blank to use
-the CLI default. Run the budget bot on this host with both Python packages
-installed. The default Compose image does not include the Codex CLI.
+The budget backend calls Codex directly with the bot's own OAuth credential
+cache. Set `HACKERSPACE_CODEX_CREDENTIAL_CACHE` to a private JSON file with
+`access`, `refresh`, `expires` (Unix milliseconds) and `account_id`, and set
+`HACKERSPACE_CODEX_ACCOUNT_ID` to the matching account. Mount the cache's
+directory read/write so refresh can replace the file atomically. Keep the cache
+outside the checkout. `HACKERSPACE_BUDGET_MODEL` defaults to `gpt-6-luna`.
+The Docker image includes `pdftoppm` for PDF receipts.
+
+For Compose, set `HACKERSPACE_CODEX_CREDENTIAL_DIR` to the external directory
+containing `codex.json` and use `docker compose -f compose.yaml -f compose.budget.yaml`.
+The override supplies the cache path inside the container.
 In private chat the bot explains how it processes payment messages and attachments.
 Participants can activate that
 workflow with `/budget_accept`. The accountant and administrator need to start
