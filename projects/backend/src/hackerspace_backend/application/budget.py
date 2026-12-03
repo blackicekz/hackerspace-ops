@@ -2,6 +2,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import StrEnum
+from hashlib import sha256
 from typing import Protocol
 
 from hackerspace_backend.application.ports import IdentifierGenerator
@@ -62,6 +63,16 @@ class BudgetCase:
             line.purpose is Purpose.CONTRIBUTION and line.resident_id == str(actor_id)
             for line in lines
         )
+
+    def confirmation_version(self) -> str:
+        payment = self.payment
+        displayed = (
+            payment.claimed_amount,
+            self.evidence.paid_on,
+            payment.candidate,
+            payment.agreed,
+        )
+        return sha256(repr(displayed).encode()).hexdigest()[:24]
 
 
 @dataclass(frozen=True)
@@ -335,6 +346,32 @@ class Budget:
         if line.resident_id is None and turn.is_resident:
             return replace(line, resident_id=str(turn.actor_id))
         return line
+
+    def decide_from_plan_card(
+        self, turn: BudgetTurn, *, received: bool, version: str
+    ) -> BudgetCase:
+        self._require_accountant(turn)
+        status = ReceiptStatus.CONFIRMED if received else ReceiptStatus.NOT_RECEIVED
+
+        def change(case: BudgetCase) -> BudgetCase:
+            payment = case.payment
+            if payment.decision.status is status:
+                return case
+            if version != case.confirmation_version():
+                raise ValueError("payment details changed after the card was sent")
+            proposed = payment.candidate
+            if received and proposed and all(line.complete for line in proposed):
+                payment = payment.agree(proposed)
+            decision = ReceiptDecision(
+                status,
+                turn.source_ref,
+                turn.actor_id,
+                payment.claimed_amount if received else None,
+                case.evidence.paid_on if received else None,
+            )
+            return replace(case, payment=payment.decide(decision))
+
+        return self._repository.update(self._bound_id(turn), change)
 
     def record_receipt_decision(
         self,

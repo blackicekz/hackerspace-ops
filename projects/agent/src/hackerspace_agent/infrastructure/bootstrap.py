@@ -5,6 +5,7 @@ from telegram import Update
 from telegram.ext import (
     Application,
     ApplicationBuilder,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
@@ -56,6 +57,12 @@ def build_application(
             args = context.args or []
             await budget.select_case(update, context.bot, " ".join(args) if args else None)
 
+        async def budget_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            await budget.handle_decision_button(update, context.bot)
+
+        application.add_handler(
+            CallbackQueryHandler(budget_button, pattern=r"^budget:(yes|no):[a-f0-9]{24}$")
+        )
         application.add_handler(CommandHandler("budget_accept", accept_budget_notice))
         application.add_handler(CommandHandler("budget_case", select_budget_case))
         application.add_handler(
@@ -75,4 +82,4 @@ def run() -> None:
     budget_config = load_budget_config()
     budget = build_budget(budget_config) if budget_config is not None else None
     application = build_application(config.telegram_bot_token, config.test_chat_id, budget)
-    application.run_polling(allowed_updates=["message"])
+    application.run_polling(allowed_updates=["message", "callback_query"])

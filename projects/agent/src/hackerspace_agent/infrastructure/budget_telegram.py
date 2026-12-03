@@ -6,7 +6,14 @@ from zoneinfo import ZoneInfo
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import Budget, BudgetTurn
 from hackerspace_backend.domain.budget_payment import ReceiptStatus
-from telegram import Bot, Message, Update
+from telegram import (
+    Bot,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    ReplyParameters,
+    Update,
+)
 from telegram.error import TelegramError
 
 from hackerspace_agent.budget_loop import BudgetLoop, Json, Outcome, Request
@@ -156,28 +163,100 @@ class TelegramBudget:
             await self._send_accountant_card(bot, source, bridge.payment_id)
 
     async def _send_accountant_card(self, bot: Bot, source: str, payment_id: str) -> None:
-        if self._store.has_accountant_card(source):
-            return
-        payment = self._store.get(payment_id).payment
+        case = self._store.get(payment_id)
+        payment = case.payment
         if payment.decision.status is not ReceiptStatus.CLAIMED:
             return
         lines = payment.candidate or payment.agreed
-        summary = "\n".join(
-            f"{'Взнос' if line.purpose == 'contribution' else 'Донат'}: {line.amount} ₸"
-            for line in lines
-        )
+        descriptions = []
+        for line in lines:
+            purpose = "Взнос" if line.purpose == "contribution" else "Донат"
+            period = line.period.strftime("%m.%Y") if line.period else "без месяца"
+            descriptions.append(f"{purpose}: {line.amount} ₸ · {period}")
+        summary = "\n".join(descriptions)
+        keyboard = None
+        card_source = source
+        if any(line.period is not None for line in lines):
+            version = case.confirmation_version()
+            card_source = f"plan:{payment_id}:{version}"
+            keyboard = InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton("Да", callback_data=f"budget:yes:{version}"),
+                        InlineKeyboardButton("Нет", callback_data=f"budget:no:{version}"),
+                    ]
+                ]
+            )
+        if self._store.has_accountant_card(card_source):
+            return
         try:
             card = await bot.send_message(
                 self._accountant_id,
-                f"Заявлен платёж {payment.claimed_amount} ₸. Платёж {payment.id}.\n"
-                f"{summary}\nОтветьте на эту карточку, чтобы указать, поступили ли деньги.",
+                f"Поступили ли {payment.claimed_amount} ₸ от {case.evidence.paid_on:%d.%m.%Y}?\n"
+                f"Платёж {payment.id}.\n{summary}\n"
+                "«Да» подтверждает сумму и дату, а также полное разнесение, если оно указано. "
+                "Если данные отличаются, ответьте на карточку сообщением.",
+                reply_markup=keyboard,
             )
         except TelegramError:
             _LOG.warning("Budget accountant card delivery failed")
             return
         self._store.record_accountant_card(
-            source, _reference(card.chat_id, card.message_id), payment_id
+            card_source, _reference(card.chat_id, card.message_id), payment_id
         )
+
+        if keyboard is not None:
+            origin = payment.decisions[0].source_ref.split(":")
+            if len(origin) == 3 and origin[0] == "telegram":
+                try:
+                    await bot.copy_message(
+                        chat_id=self._accountant_id,
+                        from_chat_id=int(origin[1]),
+                        message_id=int(origin[2]),
+                        reply_parameters=ReplyParameters(message_id=card.message_id),
+                    )
+                except (TelegramError, ValueError):
+                    _LOG.info("Original budget message could not be copied")
+
+    async def handle_decision_button(self, update: Update, bot: Bot) -> None:
+        query = update.callback_query
+        if query is None or not isinstance(query.message, Message) or not query.data:
+            return
+        message = query.message
+        parts = query.data.split(":", 2)
+        if len(parts) != 3:
+            return
+        prefix, action, version = parts
+        if prefix != "budget" or action not in {"yes", "no"}:
+            return
+        payment_id = self._store.payment_for_message(
+            _reference(message.chat_id, message.message_id)
+        )
+        if payment_id is None:
+            await query.answer("Карточка платежа не найдена.", show_alert=True)
+            return
+        turn = BudgetTurn(
+            query.from_user.id, f"telegram-callback:{query.id}", payment_id=payment_id
+        )
+        try:
+            updated = self._budget.decide_from_plan_card(
+                turn, received=action == "yes", version=version
+            )
+        except PermissionError:
+            await query.answer("Эта операция доступна бухгалтеру.", show_alert=True)
+            await self.deliver_notifications(bot)
+            return
+        except ValueError:
+            await query.answer("Карточка устарела или платёж уже закрыт.", show_alert=True)
+            return
+        if updated.payment.decision.status is ReceiptStatus.NOT_RECEIVED:
+            label = "Не подтверждено"
+        elif updated.payment.factual_lines:
+            label = "Факт"
+        else:
+            label = "Получено. Нужно уточнить разнесение."
+        await query.answer(label)
+        await query.edit_message_text(f"{message.text or ''}\n\nРезультат: {label}")
 
     async def _extract(
         self, message: Message, bot: Bot

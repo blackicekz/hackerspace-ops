@@ -129,7 +129,10 @@ In private chat the bot explains how it processes payment messages and attachmen
 Participants can activate that
 workflow with `/budget_accept`. The accountant and administrator need to start
 a private chat with the bot to receive payment cards and alerts. The accountant
-can reply to a payment card to confirm receipt or mark the payment as missing.
+gets the original message with a plan card when the bot can copy it. Use «Да»
+to confirm the amount and date shown on the card and agree the full allocation
+when present. Use «Нет» to mark nonreceipt. Reply to the card in text when the
+amount, date or allocation needs clarification.
 
 Keep `HACKERSPACE_BUDGET_DB` on durable storage. Compose mounts a named volume
 at `/var/lib/hackerspace` for the path shown in `.env.example`.

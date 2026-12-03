@@ -1,5 +1,5 @@
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, MagicMock
@@ -10,8 +10,9 @@ from hackerspace_agent.infrastructure.bootstrap import build_application
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
-from hackerspace_backend.application.budget import Budget, BudgetRoles
-from telegram import Bot, Update
+from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn, ReceiptEvidence
+from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose
+from telegram import Bot, Message, Update
 from telegram.error import TelegramError
 
 from .test_budget_loop import ScriptedModel
@@ -351,3 +352,58 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1, bot.send_message.await_count)
             self.assertEqual(203, bot.send_message.await_args.args[0])
             self.assertEqual((), reopened.notifications(pending_only=True))
+
+    async def test_plan_card_buttons_use_accountant_and_bound_payment(self) -> None:
+        for answer in ("yes", "no"):
+            with self.subTest(answer=answer), TemporaryDirectory() as directory:
+                store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+                roles = BudgetRoles(202, 203, 204)
+                budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
+                paid = date(2026, 12, 2)
+                resident = BudgetTurn(201, "telegram:201:2", True)
+                case = budget.record_assertion(resident, ReceiptEvidence(40_000, paid, "space"))
+                proposal = BudgetTurn(201, "telegram:201:3", True, case.payment.id)
+                budget.record_allocation(
+                    proposal, (AllocationLine(Purpose.CONTRIBUTION, 40_000, paid.replace(day=1)),)
+                )
+                runtime = TelegramBudget(
+                    budget,
+                    store,
+                    BudgetLoop(ScriptedModel(), BUDGET_TOOLS),
+                    TestReceiptReader(),
+                    -100123,
+                    roles.accountant_id,
+                )
+                bot = AsyncMock(spec=Bot)
+                bot.send_message.return_value.chat_id = 202
+                bot.send_message.return_value.message_id = 301
+                await runtime._send_accountant_card(bot, proposal.source_ref, case.payment.id)
+                markup = bot.send_message.await_args.kwargs["reply_markup"]
+                yes, no = markup.inline_keyboard[0]
+                self.assertEqual(("Да", "Нет"), (yes.text, no.text))
+                await runtime._send_accountant_card(bot, "telegram:201:4", case.payment.id)
+                bot.send_message.assert_awaited_once()
+                bot.copy_message.assert_awaited_once()
+                self.assertEqual(2, bot.copy_message.await_args.kwargs["message_id"])
+
+                update = MagicMock(spec=Update)
+                query = update.callback_query
+                query.message = MagicMock(spec=Message)
+                query.message.chat_id = 202
+                query.message.message_id = 301
+                query.message.text = "Тестовая карточка"
+                query.id = "button"
+                query.data = yes.callback_data if answer == "yes" else no.callback_data
+                query.answer = AsyncMock()
+                query.edit_message_text = AsyncMock()
+                query.from_user.id = 201
+                await runtime.handle_decision_button(update, bot)
+                self.assertEqual(40_000, store.get(case.payment.id).payment.plan_amount)
+                query.from_user.id = 202
+                for _ in range(2):
+                    await runtime.handle_decision_button(update, bot)
+                payment = store.get(case.payment.id).payment
+                self.assertEqual(0, payment.plan_amount)
+                self.assertEqual(40_000 if answer == "yes" else 0, payment.cash_amount)
+                self.assertEqual(1 if answer == "yes" else 0, len(payment.factual_lines))
+                self.assertEqual(2, len(payment.decisions))
