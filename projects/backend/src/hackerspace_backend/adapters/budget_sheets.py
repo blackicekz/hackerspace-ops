@@ -1,10 +1,12 @@
 import hashlib
 import json
 from collections.abc import Callable
-from typing import Any
+from datetime import date, datetime, timedelta
+from typing import Any, cast
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from hackerspace_backend.application.budget_journal import JournalSnapshot, JournalTransaction
 from hackerspace_backend.application.budget_reports import IncomingReport
 
 _COLUMNS = (
@@ -243,3 +245,51 @@ class GoogleSheetsAppendJournal:
             )
         if operations:
             self._post(self._request(":batchUpdate", {"requests": operations}))
+
+
+class GoogleSheetsJournalReader:
+    def __init__(
+        self,
+        spreadsheet_id: str,
+        access_token: Callable[[], str],
+        *,
+        read: Callable[[Request], dict[str, Any]] = _read,
+    ) -> None:
+        journal_range = quote("'Движения ДС'!A:I", safe="")
+        self._url = (
+            f"https://sheets.googleapis.com/v4/spreadsheets/{quote(spreadsheet_id, safe='')}"
+            f"/values/{journal_range}?valueRenderOption=UNFORMATTED_VALUE"
+        )
+        self._access_token = access_token
+        self._read = read
+
+    def load(self) -> JournalSnapshot:
+        data = self._read(
+            Request(self._url, headers={"Authorization": f"Bearer {self._access_token()}"})
+        )
+        transactions = []
+        balances = []
+        for raw in data.get("values", []):
+            cells = tuple((raw + [""] * len(_COLUMNS))[: len(_COLUMNS)])
+            if cells[1] == "Текущий баланс":
+                balances.append(cells[3])
+            elif cells[2] in {"Приход", "Расход"}:
+                transactions.append(JournalTransaction(_journal_date(cells[0]), cells))
+        if len(balances) != 1 or type(balances[0]) not in (int, float):
+            raise ValueError("journal balance is unavailable")
+        # Reverse first so entries appended later appear first when dates tie.
+        transactions.reverse()
+        transactions.sort(key=lambda transaction: transaction.date, reverse=True)
+        return JournalSnapshot(balances[0], tuple(transactions))
+
+
+def _journal_date(value: object) -> date:
+    if type(value) in (int, float):
+        return date(1899, 12, 30) + timedelta(days=int(cast(int | float, value)))
+    if isinstance(value, str):
+        for pattern in ("%d.%m.%Y", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(value, pattern).date()
+            except ValueError:
+                continue
+    raise ValueError("journal transaction date is invalid")

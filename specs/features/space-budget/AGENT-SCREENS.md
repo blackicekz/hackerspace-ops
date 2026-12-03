@@ -17,3 +17,12 @@ configuration. Residency comes from current Telegram membership in that chat. Th
 enforces eligibility and owns all financial and role-specific decisions.
 
 The event representative role does not enable announcement publication in this release.
+
+## Journal
+
+The agent can read the current balance and recent transactions from «Движения ДС».
+The backend reads the sheet and caches its snapshot for ten minutes. A successful
+journal write invalidates the cache through the shared SQLite database. The
+default is 20 transactions ordered by operation date. The user can request 1–200
+transactions or all transactions in the last 30 calendar days in Asia/Almaty.
+The balance comes from «Текущий баланс» and covers the whole journal.

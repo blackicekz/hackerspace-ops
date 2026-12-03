@@ -38,6 +38,7 @@ class Outcome(StrEnum):
 class ToolResult:
     outcome: Outcome
     data: dict[str, Json]
+    display: str | None = None
 
 
 @dataclass(frozen=True)
@@ -120,6 +121,8 @@ class BudgetLoop:
                     break
                 result = await backend.execute(action)
                 exchanges.append(Exchange(action, result))
+                if result.outcome is Outcome.OK and result.display is not None:
+                    return TurnResult(result.display, tuple(exchanges))
                 if result.outcome in _TERMINAL_OUTCOMES:
                     reason = result.outcome
                     break

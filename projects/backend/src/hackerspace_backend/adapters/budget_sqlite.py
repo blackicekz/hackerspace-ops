@@ -105,6 +105,11 @@ CREATE TABLE IF NOT EXISTS budget_admin_notification (
 CREATE TABLE IF NOT EXISTS budget_notification_delivery (
     source_ref TEXT PRIMARY KEY REFERENCES budget_admin_notification(source_ref)
 );
+CREATE TABLE IF NOT EXISTS budget_journal_revision (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO budget_journal_revision VALUES (1, 0);
 CREATE TABLE IF NOT EXISTS budget_projection_checkpoint (
     destination TEXT PRIMARY KEY,
     fingerprint TEXT NOT NULL
@@ -502,12 +507,22 @@ class SqliteBudgetStore:
             ).fetchone()
             return str(row[0]) if row is not None else None
 
+    def journal_revision(self) -> int:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT revision FROM budget_journal_revision WHERE id = 1"
+            ).fetchone()
+            return int(row[0])
+
     def record_projection_checkpoint(self, destination: str, fingerprint: str) -> None:
         with self._connection(write=True) as connection:
             connection.execute(
                 "INSERT INTO budget_projection_checkpoint VALUES (?, ?) "
                 "ON CONFLICT (destination) DO UPDATE SET fingerprint = excluded.fingerprint",
                 (destination, fingerprint),
+            )
+            connection.execute(
+                "UPDATE budget_journal_revision SET revision = revision + 1 WHERE id = 1"
             )
 
     def report_snapshot(self) -> tuple[tuple[BudgetCase, ...], tuple[AllocatedRefund, ...]]:

@@ -5,6 +5,7 @@ from enum import StrEnum
 from hashlib import sha256
 from typing import Protocol
 
+from hackerspace_backend.application.budget_journal import JournalSnapshot, JournalView
 from hackerspace_backend.application.ports import IdentifierGenerator
 from hackerspace_backend.domain.budget_payment import (
     AllocationLine,
@@ -168,12 +169,14 @@ class Budget:
         roles: BudgetRoles,
         recipient_refs: frozenset[str],
         tariffs: tuple[TariffVersion, ...] = (),
+        journal: JournalView | None = None,
     ) -> None:
         self._repository = repository
         self._identifiers = identifiers
         self._notifications = notifications
         self._roles = roles
         self._recipient_refs = recipient_refs
+        self._journal = journal
         self._tariffs = {tariff.id: tariff for tariff in tariffs}
         if len(self._tariffs) != len(tariffs):
             raise ValueError("tariff IDs must be unique")
@@ -270,6 +273,20 @@ class Budget:
             ("resident", turn.is_resident),
         )
         return tuple(role for role, applies in roles if applies)
+
+    def recent_transactions(
+        self, turn: BudgetTurn, *, count: int | None = None, last_30_days: bool = False
+    ) -> JournalSnapshot:
+        if not turn.is_resident and turn.actor_id not in (
+            self._roles.accountant_id,
+            self._roles.administrator_id,
+        ):
+            self._forbid(turn)
+        if self._journal is None:
+            raise OSError("journal reader is not configured")
+        return self._journal.recent(
+            today=turn.local_date or date.today(), count=count, last_30_days=last_30_days
+        )
 
     def tariff_options(self, turn: BudgetTurn) -> tuple[TariffVersion, ...]:
         reference_date = turn.local_date

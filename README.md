@@ -193,3 +193,12 @@ The default privileged test IDs are 202 (accountant), 203 (administrator) and
 204 (events lead). Override them with `--accountant-id`, `--admin-id` and
 `--events-id`. Use the same mapping across turns. Without `--role`, the CLI
 looks up privileges using `--actor-id` and treats other actors as guests.
+
+### Journal screen
+
+Set `HACKERSPACE_BUDGET_SHEET_ID` to the spreadsheet ID and
+`HACKERSPACE_SHEETS_ACCESS_TOKEN_FILE` to the readable OAuth token file. The bot
+and journal exporter should use the same SQLite database so completed writes
+invalidate the reader's ten-minute cache across processes. Changes made
+outside the exporter become visible on the next refresh. The journal screen
+is available to residents, the accountant and the bot administrator.

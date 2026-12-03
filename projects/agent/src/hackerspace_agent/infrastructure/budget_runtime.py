@@ -3,8 +3,10 @@ from datetime import date
 from pathlib import Path
 from uuid import uuid4
 
+from hackerspace_backend.adapters.budget_sheets import GoogleSheetsJournalReader
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import Budget, BudgetRoles
+from hackerspace_backend.application.budget_journal import JournalView
 from hackerspace_backend.domain.budget_tariff import TariffVersion
 
 from hackerspace_agent.adapters.budget_codex import CodexBudget
@@ -25,6 +27,15 @@ def build_budget_components(config: BudgetConfig) -> tuple[Budget, SqliteBudgetS
     database.parent.mkdir(parents=True, exist_ok=True)
     store = SqliteBudgetStore(database)
     roles = BudgetRoles(config.accountant_id, config.administrator_id, config.events_lead_id)
+    journal = None
+    if config.journal_spreadsheet_id:
+        if not config.sheets_access_token_file:
+            raise ConfigurationError("HACKERSPACE_SHEETS_ACCESS_TOKEN_FILE is required")
+        token_path = Path(config.sheets_access_token_file)
+        reader = GoogleSheetsJournalReader(
+            config.journal_spreadsheet_id, lambda: token_path.read_text(encoding="utf-8").strip()
+        )
+        journal = JournalView(reader.load, store.journal_revision)
     try:
         tariffs = tuple(
             TariffVersion(
@@ -37,7 +48,7 @@ def build_budget_components(config: BudgetConfig) -> tuple[Budget, SqliteBudgetS
             for item in json.loads(config.tariffs_json)
         )
         service = Budget(
-            store, UuidIdentifierGenerator(), store, roles, config.recipient_refs, tariffs
+            store, UuidIdentifierGenerator(), store, roles, config.recipient_refs, tariffs, journal
         )
     except (ValueError, TypeError, KeyError) as error:
         raise ConfigurationError("Invalid HACKERSPACE_BUDGET_TARIFFS") from error

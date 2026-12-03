@@ -43,6 +43,18 @@ _SOURCE_FIELDS: dict[str, Json] = {
 _REFUND_LINE = _schema({**_SOURCE_FIELDS, "amount": _AMOUNT}, ["position", "amount"])
 BUDGET_TOOLS = (
     Tool(
+        "read_journal",
+        "Read current balance and transactions from the budget journal. "
+        "Default: latest twenty. Choose either count (1–200) or last_30_days.",
+        _schema(
+            {
+                "count": {"type": "integer", "minimum": 1, "maximum": 200},
+                "last_30_days": {"type": "boolean"},
+            },
+            [],
+        ),
+    ),
+    Tool(
         "record_claim",
         "Record the reported transfer. Use ISO date and the receipt's actual recipient reference.",
         _schema(
@@ -273,6 +285,38 @@ class BudgetBridge:
         data = call.arguments
         try:
             match call.name:
+                case "read_journal":
+                    count = (
+                        _integer(data, "count", minimum=1)
+                        if data.get("count") is not None
+                        else None
+                    )
+                    recent = data.get("last_30_days", False)
+                    if not isinstance(recent, bool):
+                        raise ValueError("last_30_days must be a boolean")
+                    report = self._budget.recent_transactions(
+                        self._turn, count=count, last_30_days=recent
+                    )
+                    rows = [
+                        f"{row.date:%d.%m.%Y} · {row.cells[1]} · {row.cells[2]} "
+                        f"{row.cells[3]} ₸ · {row.cells[6]} · {row.cells[7]}"
+                        for row in report.transactions
+                    ]
+                    display = "\n".join(
+                        [
+                            f"Текущий баланс: {report.balance:,} ₸".replace(",", " "),
+                            f"Операций: {len(rows)}",
+                            *rows,
+                        ]
+                    )
+                    return ToolResult(
+                        Outcome.OK,
+                        {
+                            "balance_kzt": report.balance,
+                            "transactions": [list(row.cells) for row in report.transactions],
+                        },
+                        display,
+                    )
                 case "record_claim":
                     case = self._budget.record_assertion(
                         self._turn,
@@ -352,6 +396,8 @@ class BudgetBridge:
                     return ToolResult(Outcome.UNSUPPORTED, {})
         except PermissionError:
             return ToolResult(Outcome.FORBIDDEN, {})
+        except OSError:
+            return ToolResult(Outcome.FAILED, {})
         except (ValueError, KeyError) as error:
             return ToolResult(Outcome.CLARIFY, {"detail": str(error)})
         return ToolResult(Outcome.OK, _view(case))

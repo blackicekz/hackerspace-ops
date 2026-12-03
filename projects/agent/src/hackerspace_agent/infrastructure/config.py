@@ -49,6 +49,8 @@ class BudgetConfig:
     oauth_cache: str
     oauth_account: str
     tariffs_json: str = "[]"
+    journal_spreadsheet_id: str | None = None
+    sheets_access_token_file: str | None = None
 
 
 def load_budget_config(env: Mapping[str, str] | None = None) -> BudgetConfig | None:
@@ -76,4 +78,6 @@ def load_budget_config(env: Mapping[str, str] | None = None) -> BudgetConfig | N
         oauth_cache=_require(source, "HACKERSPACE_CODEX_CREDENTIAL_CACHE"),
         oauth_account=_require(source, "HACKERSPACE_CODEX_ACCOUNT_ID"),
         tariffs_json=source.get("HACKERSPACE_BUDGET_TARIFFS", "[]"),
+        journal_spreadsheet_id=source.get("HACKERSPACE_BUDGET_SHEET_ID") or None,
+        sheets_access_token_file=source.get("HACKERSPACE_SHEETS_ACCESS_TOKEN_FILE") or None,
     )

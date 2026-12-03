@@ -148,7 +148,12 @@ class TelegramBudget:
         if bridge.payment_id is not None:
             self._store.bind_message(source, bridge.payment_id)
         await self.deliver_notifications(bot)
-        reply = await message.reply_text(result.reply)
+        if len(result.reply) <= 3000:
+            reply = await message.reply_text(result.reply)
+        else:
+            # Bound chunk size also for text containing multibyte emoji.
+            for offset in range(0, len(result.reply), 2000):
+                reply = await message.reply_text(result.reply[offset : offset + 2000])
         if bridge.payment_id is not None:
             self._store.bind_message(_reference(reply.chat_id, reply.message_id), bridge.payment_id)
         if (
