@@ -6,8 +6,8 @@ from tempfile import TemporaryDirectory
 from urllib.request import Request as HttpRequest
 
 from hackerspace_agent.adapters.budget_codex import CodexBudget
+from hackerspace_agent.adapters.codex_oauth import CodexOAuth
 from hackerspace_agent.budget_loop import Call, Exchange, Outcome, Reply, Request, ToolResult
-from hackerspace_backend.adapters.codex_oauth import CodexOAuth
 
 
 class BudgetCodexTest(unittest.IsolatedAsyncioTestCase):

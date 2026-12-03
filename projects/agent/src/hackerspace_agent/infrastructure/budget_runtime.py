@@ -4,11 +4,11 @@ from pathlib import Path
 from uuid import uuid4
 
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
-from hackerspace_backend.adapters.codex_oauth import CodexOAuth
 from hackerspace_backend.application.budget import Budget, BudgetRoles
 from hackerspace_backend.domain.budget_tariff import TariffVersion
 
 from hackerspace_agent.adapters.budget_codex import CodexBudget
+from hackerspace_agent.adapters.codex_oauth import CodexOAuth
 from hackerspace_agent.budget_loop import BudgetLoop
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget

@@ -113,13 +113,14 @@ administrator of that chat for membership lookups. Set
 `HACKERSPACE_BUDGET_RECIPIENTS` to the comma-separated references that identify
 the space as the recipient on supported receipts.
 
-The budget backend calls Codex directly with the bot's own OAuth credential
+The budget agent calls Codex directly with the bot's own OAuth credential
 cache. Set `HACKERSPACE_CODEX_CREDENTIAL_CACHE` to a private JSON file with
 `access`, `refresh`, `expires` (Unix milliseconds) and `account_id`, and set
 `HACKERSPACE_CODEX_ACCOUNT_ID` to the matching account. Mount the cache's
 directory read/write so refresh can replace the file atomically. Keep the cache
 outside the checkout. `HACKERSPACE_BUDGET_MODEL` defaults to `gpt-6-luna`.
-The Docker image includes `pdftoppm` for PDF receipts.
+The agent sends structured budget operations to the backend, which enforces permissions and
+accounting rules. The Docker image includes `pdftoppm` for PDF receipts.
 
 For Compose, set `HACKERSPACE_CODEX_CREDENTIAL_DIR` to the external directory
 containing `codex.json` and use `docker compose -f compose.yaml -f compose.budget.yaml`.

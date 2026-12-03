@@ -7,11 +7,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from hackerspace_agent.adapters.budget_codex import CodexBudget
+from hackerspace_agent.adapters.codex_oauth import CodexOAuth
 from hackerspace_agent.budget_loop import BudgetLoop, Request
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS, BudgetBridge
 from hackerspace_agent.infrastructure.budget_runtime import UuidIdentifierGenerator
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
-from hackerspace_backend.adapters.codex_oauth import CodexOAuth
 from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn
 from hackerspace_backend.application.budget_reports import project_incoming
 from hackerspace_backend.domain.budget_tariff import TariffVersion
