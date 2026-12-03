@@ -127,40 +127,43 @@ class GoogleSheetsAppendJournal:
     def publish(self, report: IncomingReport) -> None:
         grid = self._read(
             self._request(
-                ":getByDataFilter?fields=sheets(properties(sheetId),data(startRow,rowData(values(note,"
-                "userEnteredValue))))",
+                ":getByDataFilter?fields=sheets(properties(sheetId),"
+                "data(startRow,startColumn,rowData(values(note,userEnteredValue))))",
                 {
                     "dataFilters": [
                         {
                             "gridRange": {
                                 "sheetId": self._sheet_id,
-                                "startColumnIndex": 7,
-                                "endColumnIndex": 8,
+                                "startColumnIndex": column,
+                                "endColumnIndex": column + 1,
                             }
                         }
+                        for column in (1, 7)
                     ],
                     "includeGridData": True,
                 },
             )
         )
         existing: dict[str, tuple[int, str]] = {}
+        balance_rows: list[int] = []
         sheets = grid.get("sheets", [])
         if len(sheets) != 1 or sheets[0]["properties"]["sheetId"] != self._sheet_id:
             raise ValueError("journal sheet mismatch")
         for block in sheets[0].get("data", []):
+            column = block.get("startColumn")
             for index, row in enumerate(block.get("rowData", []), block.get("startRow", 0)):
                 cells = row.get("values", [])
                 if not cells:
                     continue
                 cell = cells[0]
+                value = cell.get("userEnteredValue", {}).get("stringValue", "")
+                if column == 1 and value.strip() == "Текущий баланс":
+                    balance_rows.append(index)
                 note = cell.get("note", "")
-                if note.startswith("space-budget:"):
+                if column == 7 and note.startswith("space-budget:"):
                     if note in existing:
                         raise ValueError("duplicate bot row identity in journal")
-                    existing[note] = (
-                        index,
-                        cell.get("userEnteredValue", {}).get("stringValue", ""),
-                    )
+                    existing[note] = (index, value)
 
         published_cases = {
             note.split(":", 2)[1] for note, (_, status) in existing.items() if status == "Факт"
@@ -209,14 +212,34 @@ class GoogleSheetsAppendJournal:
                     }
                 )
         if pending:
-            operations.append(
-                {
-                    "appendCells": {
-                        "sheetId": self._sheet_id,
-                        "rows": [{"values": cells} for cells in pending.values()],
-                        "fields": "userEnteredValue,note",
-                    }
-                }
+            if len(balance_rows) != 1 or balance_rows[0] < 2:
+                raise ValueError("journal must have exactly one balance row below the header")
+            first_row = balance_rows[0]
+            operations.extend(
+                [
+                    {
+                        "insertDimension": {
+                            "range": {
+                                "sheetId": self._sheet_id,
+                                "dimension": "ROWS",
+                                "startIndex": first_row,
+                                "endIndex": first_row + len(pending),
+                            },
+                            "inheritFromBefore": True,
+                        }
+                    },
+                    {
+                        "updateCells": {
+                            "start": {
+                                "sheetId": self._sheet_id,
+                                "rowIndex": first_row,
+                                "columnIndex": 0,
+                            },
+                            "rows": [{"values": cells} for cells in pending.values()],
+                            "fields": "userEnteredValue,note",
+                        }
+                    },
+                ]
             )
         if operations:
             self._post(self._request(":batchUpdate", {"requests": operations}))

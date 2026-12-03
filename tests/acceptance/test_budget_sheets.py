@@ -114,7 +114,20 @@ class BudgetSheetsTest(unittest.TestCase):
             "sheets": [
                 {
                     "properties": {"sheetId": 42},
-                    "data": [{"startRow": 10, "rowData": rows}],
+                    "data": [
+                        {"startColumn": 7, "startRow": 10, "rowData": rows},
+                        {
+                            "startColumn": 1,
+                            "startRow": 11,
+                            "rowData": [
+                                {
+                                    "values": [
+                                        {"userEnteredValue": {"stringValue": "Текущий баланс"}}
+                                    ]
+                                }
+                            ],
+                        },
+                    ],
                 }
             ],
         }
@@ -145,7 +158,14 @@ class BudgetSheetsTest(unittest.TestCase):
         adapter.publish(report)
         body = requests[-1].data
         assert isinstance(body, bytes)
-        appended = json.loads(body)["requests"][0]["appendCells"]["rows"][0]["values"]
+        insert, write = json.loads(body)["requests"]
+        self.assertEqual(
+            {"sheetId": 42, "dimension": "ROWS", "startIndex": 11, "endIndex": 12},
+            insert["insertDimension"]["range"],
+        )
+        self.assertTrue(insert["insertDimension"]["inheritFromBefore"])
+        self.assertEqual(11, write["updateCells"]["start"]["rowIndex"])
+        appended = write["updateCells"]["rows"][0]["values"]
         status_cell = appended[7]
         rows.append({"values": [status_cell]})
         adapter.publish(report)

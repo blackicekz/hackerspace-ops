@@ -165,7 +165,7 @@ in SQLite. Restarting the exporter resumes from that checkpoint. Run without
 `--watch` to explicitly republish the current snapshot.
 
 For an existing journal with manual rows, add `--append-journal` and set the
-numeric tab ID to the ID of «Движения ДС». This mode appends new rows and uses
+numeric tab ID to the ID of «Движения ДС». This mode inserts new rows before the unique «Текущий баланс» row and uses
 notes in column H to identify rows it owns. It only changes the status of its
 planned rows to «Факт» or «Не подтверждено». Correct historical factual rows
 manually. Run a single exporter for the tab.
