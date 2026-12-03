@@ -41,6 +41,20 @@ CREATE TABLE IF NOT EXISTS budget_chat_message (
     contribution_month TEXT,
     PRIMARY KEY (chat_id, message_id)
 );
+CREATE TABLE IF NOT EXISTS budget_group_message (
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    parent_id INTEGER,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    text TEXT NOT NULL,
+    contribution_month TEXT,
+    PRIMARY KEY (chat_id, message_id),
+    FOREIGN KEY (chat_id, parent_id) REFERENCES budget_group_message(chat_id, message_id),
+    CHECK (
+        (parent_id IS NOT NULL AND parent_id < message_id)
+        OR (parent_id IS NULL AND role = 'user')
+    )
+);
 CREATE TABLE IF NOT EXISTS budget_telegram_identity (
     actor_id INTEGER PRIMARY KEY,
     username TEXT UNIQUE COLLATE NOCASE,
@@ -705,6 +719,47 @@ class SqliteBudgetStore:
                 (chat_id, before),
             )
             return tuple((str(role), str(text)) for role, text in rows)
+
+    def record_group_exchange(
+        self,
+        chat_id: int,
+        parent_id: int | None,
+        message_id: int,
+        text: str,
+        reply_id: int,
+        reply: str,
+        *,
+        contribution_month: str | None = None,
+    ) -> None:
+        with self._connection(write=True) as connection:
+            connection.executemany(
+                "INSERT OR IGNORE INTO budget_group_message VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    (chat_id, message_id, parent_id, "user", text, None),
+                    (chat_id, reply_id, message_id, "assistant", reply, contribution_month),
+                ),
+            )
+
+    def group_reply_path(
+        self, chat_id: int, message_id: int
+    ) -> tuple[tuple[str, str, str | None], ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                WITH RECURSIVE path AS (
+                    SELECT * FROM budget_group_message WHERE chat_id = ? AND message_id = ?
+                    UNION ALL
+                    SELECT parent.* FROM budget_group_message AS parent JOIN path
+                    ON parent.chat_id = path.chat_id AND parent.message_id = path.parent_id
+                )
+                SELECT role, text, contribution_month FROM path ORDER BY message_id
+                """,
+                (chat_id, message_id),
+            )
+            return tuple(
+                (str(role), str(text), str(month) if month is not None else None)
+                for role, text, month in rows
+            )
 
     def accept_provider_notice(self, actor_id: int) -> None:
         with self._connection(write=True) as connection:

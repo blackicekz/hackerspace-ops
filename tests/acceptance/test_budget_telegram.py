@@ -210,6 +210,88 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((), store.chat_history(-100123, before=1000))
             bot.get_file.assert_not_called()
 
+    async def test_group_reply_restores_its_entire_branch_after_reopen(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            store = SqliteBudgetStore(path)
+            store.accept_provider_notice(201)
+            store.accept_provider_notice(205)
+            roles = BudgetRoles(202, 203, 204)
+            bot = AsyncMock(spec=Bot)
+            bot.username = "BlackIceGhostBot"
+            bot.id = 888
+
+            def runtime(model: ScriptedModel) -> TelegramBudget:
+                reopened = SqliteBudgetStore(path)
+                return TelegramBudget(
+                    Budget(reopened, TestIds(), reopened, roles, frozenset({"space"})),
+                    reopened,
+                    BudgetLoop(ScriptedModel(), BUDGET_TOOLS),
+                    TestReceiptReader(),
+                    -100123,
+                    roles.accountant_id,
+                    group_loop=BudgetLoop(model, GROUP_TOOLS),
+                )
+
+            def group_update(
+                message_id: int,
+                text: str,
+                *,
+                tagged: bool = False,
+                parent: int | None = None,
+                actor: int = 201,
+                parent_actor: int = 888,
+            ) -> MagicMock:
+                update = private_update(message_id, text, reply_to=parent, actor=actor)
+                message = update.message
+                message.chat.type = "supergroup"
+                message.chat_id = -100123
+                message.effective_attachment = None
+                message.parse_entities.return_value = {0: "@BlackIceGhostBot"} if tagged else {}
+                message.reply_text.return_value.message_id = message_id + 1
+                if parent is not None:
+                    message.reply_to_message.from_user.id = parent_actor
+                return update
+
+            first = ScriptedModel(Reply("Ответ о бюджете."))
+            await runtime(first).handle_group(
+                group_update(10, "@BlackIceGhostBot Какие расходы?", tagged=True), bot
+            )
+            second = ScriptedModel(Reply("Ответ об аренде."), Reply("Ответ об интернете."))
+            agent = runtime(second)
+            await agent.handle_group(group_update(12, "А аренда?", parent=11, actor=205), bot)
+            await agent.handle_group(group_update(14, "А интернет?", parent=11), bot)
+            self.assertEqual(
+                (
+                    ChatMessage("user", "Какие расходы?"),
+                    ChatMessage("assistant", "Ответ о бюджете."),
+                ),
+                second.requests[0].history,
+            )
+            self.assertEqual(second.requests[0].history, second.requests[1].history)
+
+            third = ScriptedModel(Reply("Расшифровка аренды."))
+            current = runtime(third)
+            update = group_update(16, "А подробнее?", parent=13)
+            await current.handle_group(update, bot)
+            self.assertEqual(
+                (
+                    *second.requests[0].history,
+                    ChatMessage("user", "А аренда?"),
+                    ChatMessage("assistant", "Ответ об аренде."),
+                ),
+                third.requests[0].history,
+            )
+            self.assertEqual("А подробнее?", third.requests[0].text)
+            self.assertTrue(update.message.reply_text.await_args.kwargs["do_quote"])
+            unrelated = group_update(18, "Реплай человеку", parent=12, parent_actor=205)
+            await current.handle_group(unrelated, bot)
+            unrelated.message.reply_text.assert_not_called()
+            old = group_update(20, "Старое сообщение", parent=9)
+            await current.handle_group(old, bot)
+            self.assertIn("Контекста этой ветки", old.message.reply_text.await_args.args[0])
+            self.assertEqual(1, len(third.requests))
+
     async def test_reply_resumes_case_after_reopen_and_delivers_refusal(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "budget.sqlite"

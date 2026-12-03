@@ -23,7 +23,7 @@ from telegram import (
 from telegram.constants import ChatAction
 from telegram.error import TelegramError
 
-from hackerspace_agent.budget_loop import BudgetLoop, ChatMessage, Json, Outcome, Request
+from hackerspace_agent.budget_loop import BudgetLoop, ChatMessage, Exchange, Json, Outcome, Request
 from hackerspace_agent.budget_trace import correlate, trace
 from hackerspace_agent.infrastructure.budget_bridge import BudgetBridge
 from hackerspace_agent.infrastructure.budget_group import GroupBudgetBridge
@@ -61,6 +61,19 @@ def _merge_history(messages: tuple[tuple[str, str], ...]) -> tuple[ChatMessage, 
             text = history.pop().text + "\n" + text
         history.append(ChatMessage(role, text))
     return tuple(history)
+
+
+def _contribution_month(exchanges: tuple[Exchange, ...]) -> str | None:
+    return next(
+        (
+            month
+            for exchange in reversed(exchanges)
+            if exchange.call.name == "read_monthly_contributions"
+            and exchange.result.outcome is Outcome.OK
+            and isinstance(month := exchange.result.data.get("month"), str)
+        ),
+        None,
+    )
 
 
 class ReceiptReader(Protocol):
@@ -156,7 +169,20 @@ class TelegramBudget:
             else message.parse_caption_entities([MessageEntity.MENTION])
         )
         mention = f"@{bot.username}"
-        if not any(text.casefold() == mention.casefold() for text in entities.values()):
+        tagged = any(text.casefold() == mention.casefold() for text in entities.values())
+        parent = message.reply_to_message
+        reply_to_bot = (
+            parent is not None and parent.from_user is not None and parent.from_user.id == bot.id
+        )
+        if not tagged and not reply_to_bot:
+            return
+        path = self._store.group_reply_path(message.chat_id, parent.message_id) if parent else ()
+        if not tagged and (not path or path[-1][0] != "assistant"):
+            await message.reply_text(
+                f"Контекста этой ветки у меня нет, милый человек. "
+                f"Тегни {mention} с вопросом — дальше можно отвечать реплаями.",
+                do_quote=True,
+            )
             return
 
         with correlate(_reference(message.chat_id, message.message_id)):
@@ -188,12 +214,28 @@ class TelegramBudget:
                 is_resident=True,
                 local_date=message.date.astimezone(ZoneInfo("Asia/Almaty")).date(),
             )
+            history = tuple(ChatMessage(role, content) for role, content, _ in path)
             bridge = GroupBudgetBridge(
-                self._budget, turn, private_url, member_count=lambda: self._member_count(bot)
+                self._budget,
+                turn,
+                private_url,
+                member_count=lambda: self._member_count(bot),
+                last_contribution_month=path[-1][2] if path else None,
             )
             async with _typing(bot, message.chat_id):
-                result = await self._group_loop.run(Request(text), bridge)
-            await message.reply_text(result.reply, disable_web_page_preview=True, do_quote=False)
+                result = await self._group_loop.run(Request(text, history=history), bridge)
+            reply = await message.reply_text(
+                result.reply, disable_web_page_preview=True, do_quote=True
+            )
+            self._store.record_group_exchange(
+                message.chat_id,
+                parent.message_id if parent is not None and path else None,
+                message.message_id,
+                text,
+                reply.message_id,
+                result.reply,
+                contribution_month=_contribution_month(result.exchanges),
+            )
             await self.deliver_notifications(bot)
             trace("telegram.group_reply_delivered", outcome=result.inability or "replied")
 
@@ -266,16 +308,7 @@ class TelegramBudget:
             self._store.bind_message(source, bridge.payment_id)
             trace("telegram.payment_bound", payment=bridge.payment_id)
         await self.deliver_notifications(bot)
-        contribution_month = next(
-            (
-                month
-                for exchange in reversed(result.exchanges)
-                if exchange.call.name == "read_monthly_contributions"
-                and exchange.result.outcome is Outcome.OK
-                and isinstance(month := exchange.result.data.get("month"), str)
-            ),
-            None,
-        )
+        contribution_month = _contribution_month(result.exchanges)
         chunk_size = 2000 if len(result.reply) > 3000 else 3000
         for offset in range(0, len(result.reply), chunk_size):
             chunk = result.reply[offset : offset + chunk_size]

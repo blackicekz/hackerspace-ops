@@ -143,7 +143,7 @@ def build_application(
             MessageHandler(
                 filters.ChatType.GROUPS
                 & ~filters.COMMAND
-                & (filters.Entity("mention") | filters.CaptionEntity("mention")),
+                & (filters.Entity("mention") | filters.CaptionEntity("mention") | filters.REPLY),
                 handle_group_budget,
             )
         )

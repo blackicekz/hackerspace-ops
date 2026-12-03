@@ -236,7 +236,11 @@ is available to residents, the accountant and the bot administrator.
 Tag the bot in the configured resident chat to ask about Black Ice or the
 shared budget journal. Members can ask for balances, transactions by calendar
 month, and contribution counts and names from the journal. The group agent
-has read-only tools. Group requests do not receive private chat history.
+has read-only tools. Reply to one of the bot's answers to continue the
+discussion without another mention. The bot stores its conversation tree for
+the resident chat in SQLite and passes the ancestor path back to the original
+mention, excluding sibling replies and private chat history. For an older
+answer without a stored path, start a new thread by mentioning the bot.
 To submit a receipt or report a contribution, the sender uses the bot's
 private chat. Group model answers use the same `/budget_accept` opt-in.
 
