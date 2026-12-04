@@ -2,7 +2,7 @@ RESOURCES_SCREEN = (
     "Ресурсы Black Ice\n\n"
     "Бюджет спейса\n"
     "https://docs.google.com/spreadsheets/d/"
-    "1YdartnUUu0lleA-mVGFwipU4PmkKPGQf5GE8pbKG3h0/edit?usp=sharing\n\n"
+    "1tJq5BWDfZR7V20vHh38N0t7UJDEF5dU823oWpmEUp0Q/edit?gid=1166662545#gid=1166662545\n\n"
     "Канал спейса\n"
     "https://t.me/blackicehackerspace\n\n"
     "Анонсы D&D: https://t.me/dnd_kz\n\n"
