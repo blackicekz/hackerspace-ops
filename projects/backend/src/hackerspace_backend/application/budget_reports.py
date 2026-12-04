@@ -123,9 +123,13 @@ def project_incoming(
         for position, line in enumerate(lines):
             if line.period is None:
                 continue
-            counterparty = (
-                counterparties.get(payment.id) or case.evidence.payer_label or case.submitter_label
+            supplied_label = counterparties.get(payment.id)
+            submitter = case.submitter_label
+            nickname = next(
+                (label for label in (submitter, supplied_label) if label and label.startswith("@")),
+                None,
             )
+            counterparty = nickname or case.evidence.payer_label or supplied_label or submitter
             if not counterparty:
                 raise KeyError(f"missing display name for payment {payment.id}")
             row = IncomingJournalRow(

@@ -49,8 +49,8 @@ class BudgetApiTest(unittest.TestCase):
 
     def test_resident_proposes_split_and_only_accountant_confirms(self) -> None:
         claim = self.budget.record_assertion(
-            BudgetTurn(1, "receipt", is_resident=True),
-            ReceiptEvidence(60_000, self.payment_date, "space-recipient"),
+            BudgetTurn(1, "receipt", is_resident=True, actor_label="@resident"),
+            ReceiptEvidence(60_000, self.payment_date, "space-recipient", payer_label="Bank name"),
         )
         case_id = claim.payment.id
         resident = BudgetTurn(1, "resident-split", is_resident=True, payment_id=case_id)
@@ -77,7 +77,7 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual(proposed, self.budget.read_case(accountant))
 
         labels = {month: "22Декабрь"}
-        parties = {case_id: "@resident"}
+        parties: dict[str, str] = {}
         planned = project_incoming(
             self.store.snapshot(), counterparties=parties, period_labels=labels
         )
