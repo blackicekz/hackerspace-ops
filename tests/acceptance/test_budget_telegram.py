@@ -441,13 +441,13 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(provisional["cash_delta_kzt"], proposed.payment.cash_amount)
             self.assertEqual(provisional["agreed_rows"], len(proposed.payment.agreed))
             self.assertEqual([40_000, 20_000], [line.amount for line in proposed.payment.candidate])
-            self.assertIsNone(proposed.payment.candidate[1].period)
+            self.assertEqual(month, proposed.payment.candidate[1].period)
             self.assertEqual(proposed.payment.id, store.payment_for_message("telegram:202:302"))
 
             accountant = runtime(
                 Call(
                     "record_allocation",
-                    {"lines": [contribution, {**donation, "period": month.isoformat()}]},
+                    {"lines": [contribution, donation]},
                     "agree",
                 ),
                 Call("confirm_receipt", {"amount": 60_000, "received_on": "2026-12-02"}, "confirm"),

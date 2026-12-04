@@ -30,14 +30,14 @@ Synthetic integration tests observe the notification destination and actual reco
 effect. They do not send messages to the operator or operate on a live spreadsheet.
 
 For B12, the resident's answer records a provisional contribution and donation on the
-case. The accountant chooses the donation month, agrees the full allocation, and
+case. The backend uses the payment month for donations. The accountant agrees the full allocation and
 confirms receipt through separate typed operations. These may occur in one turn.
 An accountant turn can target a case by replying to its backend-bound card. When
 there is no binding, the backend supplies candidates and resolves the actor's explicit
 selection; an amount alone must not silently bind a case.
 
-The resident can propose a split. The accountant assigns the donation month and
-agrees the allocation. Only the accountant can record the receipt decision.
+The resident can propose a split and select the contribution month. The backend
+sets the donation month from the payment date. The accountant agrees the allocation. Only the accountant can record the receipt decision.
 For a terminal inability the backend owns a single notification request for the
 turn. The Telegram adapter delivers it to the configured administrator. Tests
 exercise a resident attempting to confirm a claimed receipt. The backend refuses,

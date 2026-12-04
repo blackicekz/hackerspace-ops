@@ -59,8 +59,10 @@ class BudgetApiTest(unittest.TestCase):
         contribution = AllocationLine(
             Purpose.CONTRIBUTION, 40_000, month, "resident-1", "resident-plus"
         )
-        donation = AllocationLine(Purpose.DONATION, 20_000)
-        proposed = self.budget.record_allocation(resident, (contribution, donation))
+        donation = AllocationLine(Purpose.DONATION, 20_000, month)
+        proposed = self.budget.record_allocation(
+            resident, (contribution, AllocationLine(Purpose.DONATION, 20_000, date(2026, 11, 1)))
+        )
         self.assertEqual((contribution, donation), proposed.payment.candidate)
         self.assertEqual(60_000, proposed.payment.plan_amount)
         self.assertEqual((), self.store.notifications())
@@ -80,7 +82,10 @@ class BudgetApiTest(unittest.TestCase):
             self.store.snapshot(), counterparties=parties, period_labels=labels
         )
         self.assertEqual(60_000, planned.claimed_amount)
-        self.assertEqual("План", planned.planned_rows[0].status)
+        self.assertEqual(
+            [(40_000, month, "План"), (20_000, month, "План")],
+            [(row.amount, row.target_month, row.status) for row in planned.planned_rows],
+        )
         self.assertEqual((), planned.factual_rows)
         confirmed = self.budget.record_receipt_decision(
             accountant,

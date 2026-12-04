@@ -107,7 +107,8 @@ BUDGET_TOOLS = (
     ),
     Tool(
         "record_allocation",
-        "Record the proposed or agreed complete split. Periods are first-of-month ISO dates. "
+        "Record the proposed or agreed split. Contribution periods are first-of-month ISO dates. "
+        "Omit period for donations; the backend uses the payment month. "
         "For another resident use the stated @username. Leave resident_id absent for own payment.",
         _schema({"lines": {"type": "array", "items": _LINE}, "reason": _TEXT}, ["lines"]),
     ),

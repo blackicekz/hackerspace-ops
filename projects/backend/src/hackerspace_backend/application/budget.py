@@ -470,12 +470,12 @@ class Budget:
 
         def change(case: BudgetCase) -> BudgetCase:
             payment = case.payment
-            if accountant:
-                payment = payment.agree(normalized)
-            else:
-                if any(line.purpose is Purpose.DONATION and line.period for line in normalized):
-                    raise ValueError("the accountant assigns donation periods")
-                payment = payment.propose(normalized)
+            donation_month = case.evidence.paid_on.replace(day=1)
+            allocation = tuple(
+                replace(line, period=donation_month) if line.purpose is Purpose.DONATION else line
+                for line in normalized
+            )
+            payment = payment.agree(allocation) if accountant else payment.propose(allocation)
             return replace(case, payment=payment)
 
         return self._repository.update(
