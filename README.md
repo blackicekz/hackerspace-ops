@@ -257,7 +257,7 @@ cached journal snapshot. Use the balance command for the current cash balance.
 
 Set `HACKERSPACE_CONTRIBUTION_POSTS_ENABLED=1` to thank the original sender in the
 configured resident group. The bot waits until the confirmed payment has been
-exported as fact. It tags the sender, reports the contribution portion and reads
+exported as fact. It tags the sender, reports the full confirmed payment including any donation, and reads
 the current balance from the same journal response. Donations alone do not create
 a group post.
 

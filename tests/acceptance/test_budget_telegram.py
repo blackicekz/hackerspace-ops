@@ -906,7 +906,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             bot.send_message.assert_awaited_once()
             sent = bot.send_message.await_args
             self.assertEqual(-100123, sent.args[0])
-            self.assertIn("@resident, спасибо за взнос в 25 000 ₸", sent.args[1])
+            self.assertIn("@resident, спасибо за поддержку спейса на 30 000 ₸", sent.args[1])
             self.assertIn("125 000,25 ₸", sent.args[1])
             self.assertIn("Домовой пляшет", sent.args[1])
             self.assertEqual("tg://user?id=201", sent.kwargs["entities"][0].url)

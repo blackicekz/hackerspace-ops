@@ -60,10 +60,9 @@ class ContributionPosts:
                 for index, line in enumerate(lines)
                 if line.period is not None
             }
-            contribution = sum(
-                line.amount for line in lines if line.purpose is Purpose.CONTRIBUTION
-            )
-            if not contribution or not expected.issubset(notes):
+            if not any(line.purpose is Purpose.CONTRIBUTION for line in lines):
+                continue
+            if not expected.issubset(notes):
                 continue
             try:
                 member = await bot.get_chat_member(self._chat_id, case.submitted_by)
@@ -83,7 +82,7 @@ class ContributionPosts:
                 greeting = "Домовой радуется и сердечно благодарит за поддержку!"
             name = f"@{member.user.username}" if member.user.username else member.user.full_name
             text = (
-                f"{name}, спасибо за взнос в {_money(contribution)} ₸! "
+                f"{name}, спасибо за поддержку спейса на {_money(payment.cash_amount)} ₸! "
                 f"{greeting[:250]}\nНа балансе спейса — {_money(balance)} ₸."
             )
             mention = MessageEntity(
