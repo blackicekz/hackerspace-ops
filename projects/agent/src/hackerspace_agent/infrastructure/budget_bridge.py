@@ -337,6 +337,7 @@ class BudgetBridge:
         self._attachment = attachment
         self._attachment_fingerprint = attachment_fingerprint
         self._refund_id: str | None = None
+        self.newly_factual_payment_id: str | None = None
         self._member_count = member_count
         self._last_contribution_month = last_contribution_month
         self._analytics = analytics
@@ -428,9 +429,16 @@ class BudgetBridge:
                         {"route_id": transfer.id, "status": "awaiting_space_transfer"},
                     )
                 case "record_allocation":
+                    before = self._budget.read_case(self._turn) if self.payment_id else None
                     case = self._budget.record_allocation(
                         self._turn, _allocation(data), reason=_text(data, "reason")
                     )
+                    if (
+                        before is not None
+                        and not before.payment.factual_lines
+                        and case.payment.factual_lines
+                    ):
+                        self.newly_factual_payment_id = case.payment.id
                 case "record_known_receipt":
                     case = self._budget.record_known_receipt(
                         self._turn,

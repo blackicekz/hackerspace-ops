@@ -118,10 +118,13 @@ class BudgetLoop:
     async def compose_confirmation(
         self, request: Request, confirmation: dict[str, Json]
     ) -> str | None:
+        return await self.compose_short_reply(
+            request, {"receipt_confirmation_notice": confirmation}
+        )
+
+    async def compose_short_reply(self, request: Request, context: dict[str, Json]) -> str | None:
         try:
-            action = await self._model.next_action(
-                request, {"receipt_confirmation_notice": confirmation}, (), ()
-            )
+            action = await self._model.next_action(request, context, (), ())
         except ModelUnavailable as error:
             trace("confirmation_notice.model_error", level=logging.WARNING, error=error)
             return None

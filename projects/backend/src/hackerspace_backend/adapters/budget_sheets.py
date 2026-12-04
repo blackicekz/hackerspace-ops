@@ -97,6 +97,11 @@ def _read(request: Request) -> dict[str, Any]:
     return dict(result)
 
 
+def payment_row_note(case_id: str, position: int, amount: int, month: date, purpose: str) -> str:
+    identity = json.dumps([position, amount, month.isoformat(), purpose])
+    return f"space-budget:{case_id}:{hashlib.sha256(identity.encode()).hexdigest()}"
+
+
 class GoogleSheetsAppendJournal:
     """Synchronize bot-owned journal rows using notes in the status column."""
 
@@ -175,10 +180,9 @@ class GoogleSheetsAppendJournal:
         statuses: dict[str, str] = {}
         factual_cases = {row.case_id for row in report.factual_rows}
         for row in (*report.planned_rows, *report.factual_rows):
-            identity = json.dumps(
-                [row.position, row.amount, row.target_month.isoformat(), row.purpose]
+            note = payment_row_note(
+                row.case_id, row.position, row.amount, row.target_month, row.purpose
             )
-            note = f"space-budget:{row.case_id}:{hashlib.sha256(identity.encode()).hexdigest()}"
             statuses[note] = row.status
             if note not in existing and row.case_id not in published_cases:
                 cells = [
@@ -262,12 +266,49 @@ class GoogleSheetsJournalReader:
         read: Callable[[Request], dict[str, Any]] = _read_journal_values,
     ) -> None:
         journal_range = quote("'Движения ДС'!A:I", safe="")
-        self._url = (
+        self._base_url = (
             f"https://sheets.googleapis.com/v4/spreadsheets/{quote(spreadsheet_id, safe='')}"
-            f"/values/{journal_range}?valueRenderOption=UNFORMATTED_VALUE"
         )
+        self._url = f"{self._base_url}/values/{journal_range}?valueRenderOption=UNFORMATTED_VALUE"
         self._access_token = access_token
         self._read = read
+
+    def published_payments(self) -> tuple[frozenset[str], Decimal]:
+        ranges = "&".join(
+            f"ranges={quote(value, safe='')}"
+            for value in (
+                "'Движения ДС'!B:D",
+                "'Движения ДС'!H:H",
+            )
+        )
+        fields = "sheets(data(startColumn,rowData(values(effectiveValue,note))))"
+        data = self._read(
+            Request(
+                f"{self._base_url}?{ranges}&fields={quote(fields, safe='')}",
+                headers={"Authorization": f"Bearer {self._access_token()}"},
+            )
+        )
+        notes: set[str] = set()
+        balances: list[Decimal] = []
+        for sheet in data.get("sheets", []):
+            for block in sheet.get("data", []):
+                for row in block.get("rowData", []):
+                    cells = row.get("values", [])
+                    if block.get("startColumn") == 7 and cells:
+                        if cells[0].get("effectiveValue", {}).get("stringValue") == "Факт":
+                            notes.add(cells[0].get("note", ""))
+                    elif (
+                        block.get("startColumn") == 1
+                        and len(cells) >= 3
+                        and cells[0].get("effectiveValue", {}).get("stringValue")
+                        == "Текущий баланс"
+                    ):
+                        amount = cells[2].get("effectiveValue", {}).get("numberValue")
+                        if amount is not None:
+                            balances.append(Decimal(str(amount)))
+        if len(balances) != 1 or not balances[0].is_finite():
+            raise ValueError("journal balance is unavailable")
+        return frozenset(notes), balances[0]
 
     def load(self) -> JournalSnapshot:
         data = self._read(

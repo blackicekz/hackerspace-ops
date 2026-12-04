@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from time import monotonic
 from typing import Any
@@ -29,13 +30,22 @@ def build_application(
     token: str, test_chat_id: int, budget: TelegramBudget | None = None
 ) -> Application[Any, Any, Any, Any, Any, Any]:
     builder = ApplicationBuilder().token(token)
+    post_worker: asyncio.Task[None] | None = None
 
     async def on_start(application: Application[Any, Any, Any, Any, Any, Any]) -> None:
+        nonlocal post_worker
         if budget is not None:
             await budget.deliver_notifications(application.bot)
+            if budget.contribution_posts is not None:
+                post_worker = asyncio.create_task(budget.contribution_posts.run(application.bot))
         trace("telegram.initialized", budget="enabled" if budget else "disabled")
 
-    builder.post_init(on_start)
+    async def on_stop(application: Application[Any, Any, Any, Any, Any, Any]) -> None:
+        if post_worker is not None:
+            post_worker.cancel()
+            await asyncio.gather(post_worker, return_exceptions=True)
+
+    builder.post_init(on_start).post_stop(on_stop)
     application = builder.build()
 
     async def handle(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:

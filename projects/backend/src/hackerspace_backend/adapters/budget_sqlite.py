@@ -153,6 +153,10 @@ CREATE TABLE IF NOT EXISTS budget_message_binding (
 CREATE TABLE IF NOT EXISTS budget_receipt_confirmation_notice (
     case_id TEXT PRIMARY KEY REFERENCES budget_case(id)
 );
+CREATE TABLE IF NOT EXISTS budget_contribution_post (
+    case_id TEXT PRIMARY KEY REFERENCES budget_case(id),
+    claimed INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS budget_receipt_media (
     case_id TEXT PRIMARY KEY REFERENCES budget_case(id),
     file_id TEXT NOT NULL,
@@ -819,6 +823,30 @@ class SqliteBudgetStore:
                 (source, accountant_id, accountant_id),
             )
             return tuple(self._read(connection, case_id) for (case_id,) in rows)
+
+    def queue_contribution_post(self, payment_id: str) -> None:
+        with self._connection(write=True) as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_contribution_post(case_id) VALUES (?)", (payment_id,)
+            )
+
+    def pending_contribution_posts(self) -> tuple[BudgetCase, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT case_id FROM budget_contribution_post WHERE claimed = 0 ORDER BY rowid"
+            )
+            return tuple(self._read(connection, case_id) for (case_id,) in rows)
+
+    def claim_contribution_post(self, payment_id: str) -> bool:
+        with self._connection(write=True) as connection:
+            return (
+                connection.execute(
+                    "UPDATE budget_contribution_post SET claimed = 1 "
+                    "WHERE case_id = ? AND claimed = 0",
+                    (payment_id,),
+                ).rowcount
+                == 1
+            )
 
     def confirmation_notice_claimed(self, payment_id: str) -> bool:
         with self._connection() as connection:

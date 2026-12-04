@@ -22,6 +22,9 @@ from hackerspace_agent.resources import RESOURCES_SCREEN
 _ENDPOINT = "https://api.openai.com/v1/responses"
 DIALOGUE_INSTRUCTIONS = (
     f"{PERSONA_SCREEN}\n{RESOURCES_SCREEN}\n\n"
+    "If context.public_contribution_celebration is true, reply with one joyful sentence "
+    "in the house-spirit voice about support for the space. The bot adds the tag and "
+    "the financial facts separately. Include no digits, tags, links or financial claims. "
     "When context.receipt_confirmation_notice is present, write a short, warm Russian "
     "message to the original payment submitter in the usual house-spirit voice. "
     "Confirm receipt using the backend amount and date. Use the submitter's latest chat "

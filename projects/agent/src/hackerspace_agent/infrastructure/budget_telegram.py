@@ -30,6 +30,7 @@ from hackerspace_agent.budget_trace import correlate, trace
 from hackerspace_agent.infrastructure.budget_analytics import BudgetAnalytics
 from hackerspace_agent.infrastructure.budget_bridge import BudgetBridge
 from hackerspace_agent.infrastructure.budget_group import GroupBudgetBridge
+from hackerspace_agent.infrastructure.contribution_posts import ContributionPosts
 
 _LOG = logging.getLogger(__name__)
 _NOTICE = (
@@ -99,6 +100,7 @@ class TelegramBudget:
         *,
         group_loop: BudgetLoop | None = None,
         analytics_enabled: bool = False,
+        contribution_posts: ContributionPosts | None = None,
     ) -> None:
         self._budget = budget
         self._store = store
@@ -108,6 +110,7 @@ class TelegramBudget:
         self._accountant_id = accountant_id
         self._group_loop = group_loop
         self._analytics = BudgetAnalytics() if analytics_enabled else None
+        self.contribution_posts = contribution_posts
 
     async def accept_notice(self, update: Update) -> None:
         message = update.message
@@ -349,6 +352,11 @@ class TelegramBudget:
             trace("telegram.payment_bound", payment=bridge.payment_id)
         await self.deliver_notifications(bot)
         if sender.id == self._accountant_id:
+            if self.contribution_posts:
+                for confirmed in self._store.confirmations_from(source, self._accountant_id):
+                    self.contribution_posts.queue(confirmed)
+                if bridge.newly_factual_payment_id:
+                    self.contribution_posts.queue(self._store.get(bridge.newly_factual_payment_id))
             await self._notify_confirmed_submitters(
                 bot, source, message.text or message.caption or ""
             )
@@ -570,6 +578,12 @@ class TelegramBudget:
                     f"{message.text or ''}{suffix}", entities=message.entities
                 )
         finally:
+            if (
+                action == "yes"
+                and self.contribution_posts
+                and updated.payment.decision.source_ref == turn.source_ref
+            ):
+                self.contribution_posts.queue(updated)
             if action == "yes" and updated.payment.decision.source_ref.startswith(
                 "telegram-callback:"
             ):

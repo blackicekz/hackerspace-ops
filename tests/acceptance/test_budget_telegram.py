@@ -12,6 +12,8 @@ from hackerspace_agent.infrastructure.bootstrap import build_application
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget, _typing
+from hackerspace_agent.infrastructure.contribution_posts import ContributionPosts
+from hackerspace_backend.adapters.budget_sheets import GoogleSheetsJournalReader, payment_row_note
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn, ReceiptEvidence
 from hackerspace_backend.application.budget_journal import (
@@ -809,3 +811,102 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(query.edit_message_text.await_args_list)
                 for edit in query.edit_message_text.await_args_list:
                     self.assertEqual((profile,), edit.kwargs["entities"])
+
+    async def test_contribution_post_waits_for_matching_factual_sheet_rows(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            roles = BudgetRoles(202, 203, 204)
+            budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
+            paid = date(2026, 12, 2)
+            month = paid.replace(day=1)
+            case = budget.record_assertion(
+                BudgetTurn(201, "original-receipt", True),
+                ReceiptEvidence(30_000, paid, "space"),
+            )
+            payment_id = case.payment.id
+            accountant = BudgetTurn(202, "confirm", payment_id=payment_id)
+            budget.record_allocation(
+                accountant,
+                (
+                    AllocationLine(Purpose.CONTRIBUTION, 25_000, month, "201"),
+                    AllocationLine(Purpose.DONATION, 5_000),
+                ),
+            )
+            notes = (
+                payment_row_note(payment_id, 0, 25_000, month, Purpose.CONTRIBUTION),
+                payment_row_note(payment_id, 1, 5_000, month, Purpose.DONATION),
+            )
+            exported = False
+
+            def read(request: object) -> dict[str, object]:
+                return {
+                    "sheets": [
+                        {
+                            "data": [
+                                {
+                                    "startColumn": 1,
+                                    "rowData": [
+                                        {
+                                            "values": [
+                                                {
+                                                    "effectiveValue": {
+                                                        "stringValue": "Текущий баланс"
+                                                    }
+                                                },
+                                                {},
+                                                {"effectiveValue": {"numberValue": 125_000.25}},
+                                            ]
+                                        }
+                                    ],
+                                },
+                                {
+                                    "startColumn": 7,
+                                    "rowData": [
+                                        {
+                                            "values": [
+                                                {
+                                                    "note": note,
+                                                    "effectiveValue": {"stringValue": status},
+                                                }
+                                            ]
+                                        }
+                                        for note, status in zip(
+                                            notes,
+                                            ("Факт", "Факт" if exported else "План"),
+                                            strict=True,
+                                        )
+                                    ],
+                                },
+                            ]
+                        }
+                    ]
+                }
+
+            model = ScriptedModel(Reply("Домовой пляшет и благодарит!"))
+            reader = GoogleSheetsJournalReader("synthetic", lambda: "test", read=read)
+            posts = ContributionPosts(
+                store, BudgetLoop(model, BUDGET_TOOLS), -100123, reader.published_payments
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            bot.get_chat_member.return_value.user.username = "resident"
+            posts.queue(store.get(payment_id))
+            await posts.deliver(bot)
+            bot.send_message.assert_not_called()
+            confirmed = budget.decide_from_plan_card(
+                accountant, received=True, version=store.get(payment_id).confirmation_version()
+            )
+            posts.queue(confirmed)
+            await posts.deliver(bot)
+            bot.send_message.assert_not_called()
+            self.assertEqual([], model.requests)
+            exported = True
+            await posts.deliver(bot)
+            await posts.deliver(bot)
+            bot.send_message.assert_awaited_once()
+            sent = bot.send_message.await_args
+            self.assertEqual(-100123, sent.args[0])
+            self.assertIn("@resident, спасибо за взнос в 25 000 ₸", sent.args[1])
+            self.assertIn("125 000,25 ₸", sent.args[1])
+            self.assertIn("Домовой пляшет", sent.args[1])
+            self.assertEqual("tg://user?id=201", sent.kwargs["entities"][0].url)

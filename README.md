@@ -253,6 +253,14 @@ side by side, or show a single measure. Grouping by month, purpose or expense
 article supports up to 370 groups per chart. Dense charts label a subset of marks. The report and chart use the same
 cached journal snapshot. Use the balance command for the current cash balance.
 
+### Contribution announcements
+
+Set `HACKERSPACE_CONTRIBUTION_POSTS_ENABLED=1` to thank the original sender in the
+configured resident group. The bot waits until the confirmed payment has been
+exported as fact. It tags the sender, reports the contribution portion and reads
+the current balance from the same journal response. Donations alone do not create
+a group post.
+
 ### Budget bot logs
 
 Use `docker compose logs --timestamps bot` and search for the reference in the

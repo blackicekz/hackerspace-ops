@@ -19,6 +19,7 @@ from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
 from hackerspace_agent.infrastructure.config import BudgetConfig, ConfigurationError
+from hackerspace_agent.infrastructure.contribution_posts import ContributionPosts
 
 
 class UuidIdentifierGenerator:
@@ -33,28 +34,32 @@ def _period_labels(catalog: Path) -> dict[date, str]:
     }
 
 
+def _journal_reader(config: BudgetConfig) -> GoogleSheetsJournalReader | None:
+    if not config.journal_spreadsheet_id:
+        return None
+    access_token: Callable[[], str]
+    if config.sheets_service_account_file:
+        access_token = GoogleSheetsToken(Path(config.sheets_service_account_file), read_only=True)
+    elif config.sheets_access_token_file:
+        token_path = Path(config.sheets_access_token_file)
+
+        def read_token_file() -> str:
+            return token_path.read_text(encoding="utf-8").strip()
+
+        access_token = read_token_file
+    else:
+        raise ConfigurationError("Set a Sheets service account file or OAuth token file")
+    return GoogleSheetsJournalReader(config.journal_spreadsheet_id, access_token)
+
+
 def build_budget_components(config: BudgetConfig) -> tuple[Budget, SqliteBudgetStore, CodexBudget]:
     database = Path(config.sqlite_path)
     database.parent.mkdir(parents=True, exist_ok=True)
     store = SqliteBudgetStore(database)
     roles = BudgetRoles(config.accountant_id, config.administrator_id, config.events_lead_id)
     journal = None
-    if config.journal_spreadsheet_id:
-        access_token: Callable[[], str]
-        if config.sheets_service_account_file:
-            access_token = GoogleSheetsToken(
-                Path(config.sheets_service_account_file), read_only=True
-            )
-        elif config.sheets_access_token_file:
-            token_path = Path(config.sheets_access_token_file)
-
-            def read_token_file() -> str:
-                return token_path.read_text(encoding="utf-8").strip()
-
-            access_token = read_token_file
-        else:
-            raise ConfigurationError("Set a Sheets service account file or OAuth token file")
-        reader = GoogleSheetsJournalReader(config.journal_spreadsheet_id, access_token)
+    reader = _journal_reader(config)
+    if reader is not None:
         catalog = Path(config.journal_catalog_file) if config.journal_catalog_file else None
         journal = JournalView(
             reader.load,
@@ -84,13 +89,21 @@ def build_budget_components(config: BudgetConfig) -> tuple[Budget, SqliteBudgetS
 def build_budget(config: BudgetConfig) -> TelegramBudget:
     service, store, provider = build_budget_components(config)
     report_tools = (REPORT_TOOL,) if config.analytics_enabled else ()
+    loop = BudgetLoop(provider, (*BUDGET_TOOLS, *report_tools))
+    reader = _journal_reader(config)
+    posts = (
+        ContributionPosts(store, loop, config.resident_chat_id, reader.published_payments)
+        if reader is not None and config.contribution_posts_enabled
+        else None
+    )
     return TelegramBudget(
         service,
         store,
-        BudgetLoop(provider, (*BUDGET_TOOLS, *report_tools)),
+        loop,
         provider,
         config.resident_chat_id,
         config.accountant_id,
         group_loop=BudgetLoop(provider, (*GROUP_TOOLS, *report_tools)),
         analytics_enabled=config.analytics_enabled,
+        contribution_posts=posts,
     )
