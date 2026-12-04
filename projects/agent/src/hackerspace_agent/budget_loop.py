@@ -115,6 +115,21 @@ class BudgetLoop:
         self._tool_names = frozenset(tool.name for tool in tools)
         self._max_steps = max_steps
 
+    async def compose_confirmation(
+        self, request: Request, confirmation: dict[str, Json]
+    ) -> str | None:
+        try:
+            action = await self._model.next_action(
+                request, {"receipt_confirmation_notice": confirmation}, (), ()
+            )
+        except ModelUnavailable as error:
+            trace("confirmation_notice.model_error", level=logging.WARNING, error=error)
+            return None
+        if isinstance(action, Reply) and action.text.strip():
+            return action.text.strip()
+        trace("confirmation_notice.model_no_reply", level=logging.WARNING)
+        return None
+
     async def run(self, request: Request, backend: BoundBackend) -> TurnResult:
         exchanges: list[Exchange] = []
         reason = Outcome.FAILED

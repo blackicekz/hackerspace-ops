@@ -351,12 +351,12 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((), reopened.notifications(pending_only=True))
             bot.get_chat_member.assert_awaited_with(-100123, 201)
 
-            accountant = runtime(
-                ScriptedModel(
-                    Call("confirm_receipt", {"amount": 60_000, "received_on": "2026-12-02"}, "ok"),
-                    Reply("Поступление подтверждено."),
-                )
+            accountant_model = ScriptedModel(
+                Call("confirm_receipt", {"amount": 60_000, "received_on": "2026-12-02"}, "ok"),
+                Reply("Поступление подтверждено."),
+                Reply("Милый человек, Николай подтвердил 60 000 ₸."),
             )
+            accountant = runtime(accountant_model)
             await accountant.accept_notice(private_update(4, "/budget_accept", actor=202))
             choices = private_update(5, "/budget_case", actor=202)
             await accountant.select_case(choices, bot, None)
@@ -368,6 +368,16 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(case_id, reopened.payment_for_message("telegram:202:106"))
             await accountant.handle(private_update(7, "Получен", reply_to=106, actor=202), bot)
             self.assertEqual(60_000, reopened.get(case_id).payment.cash_amount)
+            self.assertEqual(
+                (201, "Милый человек, Николай подтвердил 60 000 ₸."),
+                bot.send_message.await_args.args,
+            )
+            facts = accountant_model.contexts[-1]["receipt_confirmation_notice"]
+            assert isinstance(facts, dict)
+            self.assertEqual("Получен", facts["accountant_reply"])
+            self.assertNotIn(
+                "Получен", [item.text for item in accountant_model.requests[-1].history]
+            )
 
     async def test_mixed_contribution_fixture_replays_through_transport(self) -> None:
         import json
@@ -452,6 +462,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 ),
                 Call("confirm_receipt", {"amount": 60_000, "received_on": "2026-12-02"}, "confirm"),
                 Reply("Получено 60 000 ₸. Взнос 40 000 ₸ и донат 20 000 ₸ записаны за декабрь."),
+                Reply("Милый человек, 60 000 ₸ получены. Сердечное спасибо за донат!"),
             )
             await accountant.handle(
                 private_update(3, steps[2]["input"]["text"], actor=accountant_id, reply_to=302), bot
@@ -660,6 +671,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                     "plan",
                 ),
                 Reply("Взнос за декабрь."),
+                Reply("Милый человек, Николай подтвердил твой взнос."),
             )
             await with_allocation.handle(private_update(3, "За декабрь", reply_to=102), bot)
             bot.send_photo.assert_awaited_once()
@@ -694,7 +706,11 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             query.answer = AsyncMock()
             query.edit_message_caption = AsyncMock()
             query.edit_message_text = AsyncMock()
+            bot.send_message.return_value.message_id = 401
             await with_allocation.handle_decision_button(decision, bot)
+            bot.send_message.assert_awaited_once_with(
+                201, "Милый человек, Николай подтвердил твой взнос."
+            )
             query.edit_message_caption.assert_awaited_once()
             self.assertIn(
                 "Результат: Факт", query.edit_message_caption.await_args.kwargs["caption"]
@@ -721,10 +737,12 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 budget.record_allocation(
                     proposal, (AllocationLine(Purpose.CONTRIBUTION, 40_000, paid.replace(day=1)),)
                 )
+                store.record_chat_message(201, 10, "user", "Это за декабрь.")
+                model = ScriptedModel(Reply("Милый человек, 40 000 ₸ получены."))
                 runtime = TelegramBudget(
                     budget,
                     store,
-                    BudgetLoop(ScriptedModel(), BUDGET_TOOLS),
+                    BudgetLoop(model, BUDGET_TOOLS),
                     TestReceiptReader(),
                     -100123,
                     roles.accountant_id,
@@ -774,6 +792,20 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(40_000 if answer == "yes" else 0, payment.cash_amount)
                 self.assertEqual(1 if answer == "yes" else 0, len(payment.factual_lines))
                 self.assertEqual(2, len(payment.decisions))
+                submitter_messages = [
+                    call for call in bot.send_message.await_args_list if call.args[0] == 201
+                ]
+                if answer == "yes":
+                    self.assertEqual(1, len(submitter_messages))
+                    self.assertEqual(1, len(model.requests))
+                    self.assertEqual("Это за декабрь.", model.requests[0].history[0].text)
+                    facts = model.contexts[0]["receipt_confirmation_notice"]
+                    assert isinstance(facts, dict)
+                    self.assertEqual("да", facts["accountant_reply"])
+                    self.assertEqual(40_000, facts["received_amount_kzt"])
+                else:
+                    self.assertEqual([], submitter_messages)
+                    self.assertEqual([], model.requests)
                 self.assertTrue(query.edit_message_text.await_args_list)
                 for edit in query.edit_message_text.await_args_list:
                     self.assertEqual((profile,), edit.kwargs["entities"])

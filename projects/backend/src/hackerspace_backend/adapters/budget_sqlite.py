@@ -150,6 +150,9 @@ CREATE TABLE IF NOT EXISTS budget_message_binding (
     message_ref TEXT PRIMARY KEY,
     case_id TEXT NOT NULL REFERENCES budget_case(id)
 );
+CREATE TABLE IF NOT EXISTS budget_receipt_confirmation_notice (
+    case_id TEXT PRIMARY KEY REFERENCES budget_case(id)
+);
 CREATE TABLE IF NOT EXISTS budget_receipt_media (
     case_id TEXT PRIMARY KEY REFERENCES budget_case(id),
     file_id TEXT NOT NULL,
@@ -803,6 +806,38 @@ class SqliteBudgetStore:
                 "INSERT INTO budget_message_binding VALUES (?, ?) "
                 "ON CONFLICT (message_ref) DO NOTHING",
                 (message_ref, payment_id),
+            )
+
+    def confirmations_from(self, source: str, accountant_id: int) -> tuple[BudgetCase, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT d.case_id FROM budget_receipt_decision AS d "
+                "JOIN budget_case AS c ON c.id = d.case_id "
+                "WHERE d.source_ref = ? AND d.actor_id = ? AND d.status = 'confirmed' "
+                "AND c.submitted_by != ? AND EXISTS (SELECT 1 FROM budget_receipt_decision AS p "
+                "WHERE p.case_id = d.case_id AND p.status = 'claimed')",
+                (source, accountant_id, accountant_id),
+            )
+            return tuple(self._read(connection, case_id) for (case_id,) in rows)
+
+    def confirmation_notice_claimed(self, payment_id: str) -> bool:
+        with self._connection() as connection:
+            return (
+                connection.execute(
+                    "SELECT 1 FROM budget_receipt_confirmation_notice WHERE case_id = ?",
+                    (payment_id,),
+                ).fetchone()
+                is not None
+            )
+
+    def claim_confirmation_notice(self, payment_id: str) -> bool:
+        with self._connection(write=True) as connection:
+            return (
+                connection.execute(
+                    "INSERT OR IGNORE INTO budget_receipt_confirmation_notice VALUES (?)",
+                    (payment_id,),
+                ).rowcount
+                == 1
             )
 
     def bind_receipt_media(self, payment_id: str, file_id: str, media_type: str) -> None:

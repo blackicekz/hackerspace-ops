@@ -348,6 +348,10 @@ class TelegramBudget:
                 self._store.bind_receipt_media(bridge.payment_id, *receipt_media)
             trace("telegram.payment_bound", payment=bridge.payment_id)
         await self.deliver_notifications(bot)
+        if sender.id == self._accountant_id:
+            await self._notify_confirmed_submitters(
+                bot, source, message.text or message.caption or ""
+            )
         contribution_month = _contribution_month(result.exchanges)
         if analytics and analytics.photo and result.inability is None:
             reply, caption = await self._send_chart(
@@ -554,16 +558,68 @@ class TelegramBudget:
         trace(
             "telegram.callback_decided", payment=payment_id, outcome=updated.payment.decision.status
         )
-        await query.answer(label)
         suffix = f"\n\nРезультат: {label}"
-        if message.caption is not None:
-            await query.edit_message_caption(
-                caption=message.caption + suffix, caption_entities=message.caption_entities
-            )
-        else:
-            await query.edit_message_text(
-                f"{message.text or ''}{suffix}", entities=message.entities
-            )
+        try:
+            await query.answer(label)
+            if message.caption is not None:
+                await query.edit_message_caption(
+                    caption=message.caption + suffix, caption_entities=message.caption_entities
+                )
+            else:
+                await query.edit_message_text(
+                    f"{message.text or ''}{suffix}", entities=message.entities
+                )
+        finally:
+            if action == "yes" and updated.payment.decision.source_ref.startswith(
+                "telegram-callback:"
+            ):
+                await self._notify_confirmed_submitters(
+                    bot, updated.payment.decision.source_ref, "да"
+                )
+
+    async def _notify_confirmed_submitters(self, bot: Bot, source: str, answer: str) -> None:
+        for case in self._store.confirmations_from(source, self._accountant_id):
+            payment = case.payment
+            if (
+                payment.decision.status is not ReceiptStatus.CONFIRMED
+                or self._store.confirmation_notice_claimed(payment.id)
+            ):
+                continue
+            history = _merge_history(self._store.chat_history(case.submitted_by, before=2**63 - 1))
+            facts: dict[str, Json] = {
+                "accountant_reply": answer,
+                "received_amount_kzt": payment.cash_amount,
+                "received_on": (payment.decision.received_on or case.evidence.paid_on).isoformat(),
+                "allocation": [
+                    {
+                        "purpose": line.purpose.value,
+                        "amount_kzt": line.amount,
+                        "period": line.period.isoformat() if line.period else None,
+                    }
+                    for line in payment.factual_lines
+                ],
+            }
+            with correlate(source):
+                body = await self._loop.compose_confirmation(
+                    Request("Сообщи отправителю о подтверждении платежа.", history=history),
+                    facts,
+                )
+                if not body or not self._store.claim_confirmation_notice(payment.id):
+                    continue
+                try:
+                    delivered = await bot.send_message(case.submitted_by, body[:3000])
+                except TelegramError as error:
+                    trace(
+                        "confirmation_notice.delivery_error",
+                        level=logging.WARNING,
+                        payment=payment.id,
+                        error=error,
+                    )
+                    continue
+                self._store.record_chat_message(
+                    case.submitted_by, delivered.message_id, "assistant", body[:3000]
+                )
+                trace("confirmation_notice.delivered", payment=payment.id)
 
     async def _extract(
         self, message: Message, bot: Bot
