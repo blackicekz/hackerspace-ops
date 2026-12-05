@@ -25,6 +25,8 @@ REPORT_TOOL = Tool(
     "end exclusive. paid_on is the actual journal date; target_month requires whole months. "
     "Use purpose for the exact journal category, expense_article to group expenses by article, "
     "or resident with residents=[@handle, ...] to compare credited contributions. "
+    "For donations by a handle, use group=resident and purpose=Донат. Pass purposes to combine "
+    "multiple incoming categories and receive a breakdown for each resident. "
     "For the highest credited contributors use resident with top=3 or top=5 "
     "and omit residents. Pass chart_measure only if the user asks for a chart.",
     {
@@ -41,6 +43,12 @@ REPORT_TOOL = Tool(
                 "items": {"type": "string"},
                 "minItems": 1,
                 "maxItems": 20,
+            },
+            "purposes": {
+                "type": "array",
+                "items": {"enum": ["Взнос", "Донат", "Спонсор", "D&D"], "type": "string"},
+                "minItems": 1,
+                "maxItems": 4,
             },
             "top": {"type": "integer", "enum": [3, 5]},
             "chart_measure": {"enum": [item.value for item in ChartMeasure], "type": "string"},
@@ -94,6 +102,11 @@ class AnalyticsTurn:
                 isinstance(name, str) for name in residents
             ):
                 raise ValueError("residents must be a list of Telegram handles")
+            purposes = args.get("purposes", [])
+            if not isinstance(purposes, list) or not all(
+                isinstance(purpose, str) for purpose in purposes
+            ):
+                raise ValueError("purposes must be a list of journal categories")
             top = args.get("top")
             if top is not None and type(top) is not int:
                 raise ValueError("choose top 3 or top 5")
@@ -106,6 +119,7 @@ class AnalyticsTurn:
                 ReportGroup(_string(args, "group", "total")),
                 tuple(name for name in residents if isinstance(name, str)),
                 top,
+                tuple(purpose for purpose in purposes if isinstance(purpose, str)),
             )
             chart = _string(args, "chart_measure")
             measure = ChartMeasure(chart) if chart else None
@@ -142,8 +156,19 @@ class AnalyticsTurn:
                     "end_exclusive": query.end.isoformat(),
                     "axis": query.axis,
                     "status": query.status,
-                    "purpose": query.purpose,
+                    "purpose": (
+                        query.resident_purposes[0]
+                        if query.group is ReportGroup.RESIDENT and len(query.resident_purposes) == 1
+                        else query.purpose
+                    ),
                     "group": query.group,
+                    "purposes": list(query.resident_purposes)
+                    if query.group is ReportGroup.RESIDENT
+                    else [],
+                    "by_resident_purpose": [
+                        {"label": label, "purpose": purpose, **_amounts(amounts)}
+                        for label, purpose, amounts in report.by_resident_purpose
+                    ],
                     "unit": "tiyn; 100 tiyn = 1 KZT",
                     "totals": _amounts(report.total),
                     "groups": [

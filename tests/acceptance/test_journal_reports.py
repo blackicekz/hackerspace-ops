@@ -166,6 +166,45 @@ class JournalReportTest(unittest.IsolatedAsyncioTestCase):
                 },
             )
             self.assertEqual(1, result.data["unknown_period_rows"])
+            base: dict[str, Json] = {
+                "start": "2026-11-01",
+                "end": "2026-12-01",
+                "axis": "target_month",
+                "group": "resident",
+                "residents": ["@underbird"],
+            }
+            examples: tuple[tuple[dict[str, Json], str], ...] = (
+                ({"purpose": "Донат"}, "3 000"),
+                ({"purposes": ["Взнос", "Донат"]}, "43 000"),
+                ({"purpose": "Донат", "axis": "paid_on"}, "3 000"),
+            )
+            for filters, expected in examples:
+                args = dict(base)
+                args.update(filters)
+                followup = (
+                    await BudgetAnalytics()
+                    .new_turn()
+                    .execute(
+                        budget,
+                        BudgetTurn(201, "followup", True),
+                        Call("report_journal", args, "sum"),
+                    )
+                )
+                self.assertEqual(Outcome.OK, followup.outcome)
+                summary = followup.data["totals"]
+                assert isinstance(summary, dict)
+                self.assertEqual(expected, summary["income_kzt"])
+                if "purposes" in filters:
+                    detail = followup.data["by_resident_purpose"]
+                    assert isinstance(detail, list)
+                    self.assertEqual(
+                        {"Взнос": "40 000", "Донат": "3 000"},
+                        {
+                            row["purpose"]: row["income_kzt"]
+                            for row in detail
+                            if isinstance(row, dict)
+                        },
+                    )
 
     async def test_month_axes_exact_money_and_access(self) -> None:
         with TemporaryDirectory() as tmp:

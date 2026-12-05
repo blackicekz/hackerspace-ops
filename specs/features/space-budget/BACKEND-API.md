@@ -108,7 +108,11 @@ be the first day of a month. The default status is `Факт`. Reports accept a
 purpose and a grouping of `total`, `month`, `purpose`, `expense_article` or `resident`.
 For `resident`, supply up to 20 explicit Telegram handles in `residents`.
 This grouping matches handles case-insensitively and totals contribution rows
-by the resident credited in the journal, including contribution reversals.
+by the resident credited in the journal, including contribution reversals. Set `purpose=Донат` with explicit handles to total
+donations for the same period separately. Named comparisons accept `Взнос`, `Донат`,
+`Спонсор` and `D&D`. Use `purposes` instead of `purpose` for combined
+totals and the `by_resident_purpose` breakdown. Date axis, range and status apply to
+every category.
 The result includes a zero group for each requested handle without matching rows.
 Use `target_month` to report credit for the month it applies to.
 Expense-article grouping uses expense rows and groups unrecognized article

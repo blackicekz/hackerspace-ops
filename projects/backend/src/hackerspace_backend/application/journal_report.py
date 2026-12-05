@@ -38,6 +38,7 @@ _EXPENSE_ARTICLES = frozenset(
 )
 
 
+_RESIDENT_PURPOSES = frozenset({"Взнос", "Донат", "Спонсор", "D&D"})
 _HANDLE = r"@[A-Za-z0-9_]{1,32}"
 
 
@@ -64,6 +65,7 @@ class ReportQuery:
     group: ReportGroup = ReportGroup.TOTAL
     residents: tuple[str, ...] = ()
     top: int | None = None
+    purposes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.start >= self.end:
@@ -75,17 +77,25 @@ class ReportQuery:
         if self.purpose is not None and self.purpose not in _PURPOSES:
             raise ValueError("choose a journal purpose")
         if self.group is not ReportGroup.RESIDENT:
-            if self.residents or self.top is not None:
+            if self.residents or self.top is not None or self.purposes:
                 raise ValueError("use group=resident for Telegram handles or a ranking")
             return
-        if self.purpose not in {None, "Взнос"}:
-            raise ValueError("the resident report counts contributions")
+        if self.purpose and self.purposes:
+            raise ValueError("use purpose or purposes")
+        if not set(self.resident_purposes).issubset(_RESIDENT_PURPOSES):
+            raise ValueError("choose a supported incoming purpose for the resident report")
+        if not self.residents and self.resident_purposes != ("Взнос",):
+            raise ValueError("specify residents to report other income")
         if self.residents and self.top is not None:
             raise ValueError("choose explicit residents or a top ranking")
         if len(self.residents) > 20 or any(not fullmatch(_HANDLE, name) for name in self.residents):
             raise ValueError("provide up to 20 Telegram handles")
         if self.top not in {None, 3, 5}:
             raise ValueError("choose top 3 or top 5")
+
+    @property
+    def resident_purposes(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(self.purposes)) or (self.purpose or "Взнос",)
 
 
 @dataclass(frozen=True)
@@ -112,6 +122,7 @@ class JournalReport:
     total: ReportAmounts
     groups: tuple[tuple[str, ReportAmounts], ...]
     unknown_period_rows: int
+    by_resident_purpose: tuple[tuple[str, str, ReportAmounts], ...] = ()
 
 
 def format_kzt(value: int) -> str:
@@ -149,6 +160,8 @@ def build_report(
     if query.group is ReportGroup.RESIDENT:
         groups.update((name, ReportAmounts()) for name in residents.values())
     ranking = query.group is ReportGroup.RESIDENT and not query.residents
+    resident_purposes = frozenset(query.resident_purposes)
+    breakdown: dict[tuple[str, str], ReportAmounts] = defaultdict(ReportAmounts)
     total = ReportAmounts()
     unknown = 0
     for row in rows:
@@ -160,7 +173,7 @@ def build_report(
         handle = str(name).strip()
         handle_key = handle.casefold()
         if query.group is ReportGroup.RESIDENT:
-            if direction != "Приход" or purpose != "Взнос":
+            if direction != "Приход" or purpose not in resident_purposes:
                 continue
             if ranking:
                 if not fullmatch(_HANDLE, handle):
@@ -190,7 +203,10 @@ def build_report(
         elif query.group is ReportGroup.PURPOSE:
             groups[category] += movement
         elif query.group is ReportGroup.RESIDENT:
-            groups[residents.get(handle_key, handle_key)] += movement
+            resident_name = residents.get(handle_key, handle_key)
+            groups[resident_name] += movement
+            if len(resident_purposes) > 1:
+                breakdown[resident_name, str(purpose)] += movement
         elif query.group is ReportGroup.EXPENSE_ARTICLE:
             label = str(name) if name in _EXPENSE_ARTICLES else category
             groups[label] += movement
@@ -200,4 +216,10 @@ def build_report(
             key=lambda item: (-item[1].income_minor, item[0].casefold()),
         )
         return JournalReport(query, total, tuple(ranked[: query.top or 3]), unknown)
-    return JournalReport(query, total, tuple(sorted(groups.items())), unknown)
+    return JournalReport(
+        query,
+        total,
+        tuple(sorted(groups.items())),
+        unknown,
+        tuple((name, purpose, amounts) for (name, purpose), amounts in sorted(breakdown.items())),
+    )
