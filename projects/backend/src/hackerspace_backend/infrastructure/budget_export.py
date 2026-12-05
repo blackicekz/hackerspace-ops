@@ -97,6 +97,7 @@ def main() -> None:
         return project_incoming(
             cases,
             counterparties=catalog["counterparties"],
+            resident_names=store.resident_display_names(),
             period_labels={
                 date.fromisoformat(month): label
                 for month, label in catalog["period_labels"].items()

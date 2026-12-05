@@ -93,6 +93,7 @@ def project_incoming(
     *,
     counterparties: Mapping[str, str],
     period_labels: Mapping[date, str],
+    resident_names: Mapping[str, str] | None = None,
     refunds: Iterable[AllocatedRefund] = (),
     include_plan: bool = True,
     expenses: Iterable[Expense] = (),
@@ -129,9 +130,17 @@ def project_incoming(
                 (label for label in (submitter, supplied_label) if label and label.startswith("@")),
                 None,
             )
-            counterparty = nickname or case.evidence.payer_label or supplied_label or submitter
-            if not counterparty:
-                raise KeyError(f"missing display name for payment {payment.id}")
+            counterparty = nickname or submitter or supplied_label or "Участник спейса"
+            if (
+                line.purpose is Purpose.CONTRIBUTION
+                and line.resident_id
+                and line.resident_id != str(case.submitted_by)
+                and (line.resident_id.isdecimal() or line.resident_id.startswith("@"))
+            ):
+                names = resident_names or {}
+                counterparty = names.get(line.resident_id) or (
+                    line.resident_id if line.resident_id.startswith("@") else "Участник спейса"
+                )
             row = IncomingJournalRow(
                 payment.id,
                 position,

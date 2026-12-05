@@ -55,6 +55,15 @@ CREATE TABLE IF NOT EXISTS budget_group_message (
         OR (parent_id IS NULL AND role = 'user')
     )
 );
+CREATE TABLE IF NOT EXISTS budget_group_context (
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    slot TEXT,
+    PRIMARY KEY (chat_id, message_id, kind),
+    UNIQUE (chat_id, slot)
+);
 CREATE TABLE IF NOT EXISTS budget_telegram_identity (
     actor_id INTEGER PRIMARY KEY,
     username TEXT UNIQUE COLLATE NOCASE,
@@ -145,6 +154,11 @@ CREATE TABLE IF NOT EXISTS budget_provider_notice (
 );
 CREATE TABLE IF NOT EXISTS budget_accountant_card (
     source_ref TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS budget_accountant_card_message (
+    case_id TEXT PRIMARY KEY REFERENCES budget_case(id),
+    message_id INTEGER NOT NULL,
+    has_caption INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS budget_message_binding (
     message_ref TEXT PRIMARY KEY,
@@ -421,6 +435,16 @@ class SqliteBudgetStore:
                 "SET username = excluded.username, is_resident = excluded.is_resident",
                 (actor_id, username, resident),
             )
+
+    def resident_display_names(self) -> dict[str, str]:
+        with self._connection() as connection:
+            return {
+                str(actor_id): f"@{username}"
+                for actor_id, username in connection.execute(
+                    "SELECT actor_id, username FROM budget_telegram_identity "
+                    "WHERE username IS NOT NULL"
+                )
+            }
 
     def resident_by_username(self, username: str) -> int | None:
         with self._connection() as connection:
@@ -752,6 +776,44 @@ class SqliteBudgetStore:
                 ),
             )
 
+    def record_group_context(
+        self, chat_id: int, message_id: int, kind: str, text: str, slot: str | None = None
+    ) -> None:
+        with self._connection(write=True) as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_group_context VALUES (?, ?, ?, ?, ?)",
+                (chat_id, message_id, kind, text, slot),
+            )
+
+    def group_context(self, chat_id: int, kind: str, *, before: int = 2**63 - 1) -> tuple[str, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT text FROM budget_group_context "
+                "WHERE chat_id = ? AND kind = ? AND message_id < ? "
+                "ORDER BY message_id DESC LIMIT 10",
+                (chat_id, kind, before),
+            ).fetchall()
+        return tuple(str(row[0]) for row in reversed(rows))
+
+    def group_assistant_message(self, chat_id: int, message_id: int) -> str | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT text FROM budget_group_context "
+                "WHERE chat_id = ? AND message_id = ? AND kind = 'assistant'",
+                (chat_id, message_id),
+            ).fetchone()
+            return str(row[0]) if row else None
+
+    def group_publication_exists(self, chat_id: int, slot: str) -> bool:
+        with self._connection() as connection:
+            return (
+                connection.execute(
+                    "SELECT 1 FROM budget_group_context WHERE chat_id = ? AND slot = ?",
+                    (chat_id, slot),
+                ).fetchone()
+                is not None
+            )
+
     def group_reply_path(
         self, chat_id: int, message_id: int
     ) -> tuple[tuple[str, str, str | None], ...]:
@@ -797,12 +859,30 @@ class SqliteBudgetStore:
                 is not None
             )
 
-    def record_accountant_card(self, source_ref: str, message_ref: str, payment_id: str) -> None:
+    def accountant_card_message(self, payment_id: str) -> tuple[int, bool] | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT message_id, has_caption FROM budget_accountant_card_message "
+                "WHERE case_id = ?",
+                (payment_id,),
+            ).fetchone()
+            return (int(row[0]), bool(row[1])) if row is not None else None
+
+    def record_accountant_card(
+        self, source_ref: str, chat_id: int, message_id: int, payment_id: str, *, has_caption: bool
+    ) -> None:
         with self._connection(write=True) as connection:
             connection.execute(
-                "INSERT INTO budget_message_binding VALUES (?, ?)", (message_ref, payment_id)
+                "INSERT OR IGNORE INTO budget_message_binding VALUES (?, ?)",
+                (f"telegram:{chat_id}:{message_id}", payment_id),
             )
-            connection.execute("INSERT INTO budget_accountant_card VALUES (?)", (source_ref,))
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_accountant_card VALUES (?)", (source_ref,)
+            )
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_accountant_card_message VALUES (?, ?, ?)",
+                (payment_id, message_id, has_caption),
+            )
 
     def bind_message(self, message_ref: str, payment_id: str) -> None:
         with self._connection(write=True) as connection:

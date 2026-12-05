@@ -24,7 +24,9 @@ REPORT_TOOL = Tool(
     "Calculate authoritative financial totals or a chart. Dates are ISO YYYY-MM-DD, "
     "end exclusive. paid_on is the actual journal date; target_month requires whole months. "
     "Use purpose for the exact journal category, expense_article to group expenses by article, "
-    "and chart_measure only if the user asks for a chart.",
+    "or resident with residents=[@handle, ...] to compare credited contributions. "
+    "For the highest credited contributors use resident with top=3 or top=5 "
+    "and omit residents. Pass chart_measure only if the user asks for a chart.",
     {
         "type": "object",
         "properties": {
@@ -34,6 +36,13 @@ REPORT_TOOL = Tool(
             "status": {"enum": ["Факт", "План"], "type": "string"},
             "purpose": {"type": "string"},
             "group": {"enum": [item.value for item in ReportGroup], "type": "string"},
+            "residents": {
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": 1,
+                "maxItems": 20,
+            },
+            "top": {"type": "integer", "enum": [3, 5]},
             "chart_measure": {"enum": [item.value for item in ChartMeasure], "type": "string"},
         },
         "required": ["start", "end", "axis"],
@@ -80,6 +89,14 @@ class AnalyticsTurn:
         if self._completed:
             return ToolResult(Outcome.CLARIFY, {"reason": "use_the_completed_report"})
         try:
+            residents = args.get("residents", [])
+            if not isinstance(residents, list) or not all(
+                isinstance(name, str) for name in residents
+            ):
+                raise ValueError("residents must be a list of Telegram handles")
+            top = args.get("top")
+            if top is not None and type(top) is not int:
+                raise ValueError("choose top 3 or top 5")
             query = ReportQuery(
                 date.fromisoformat(_string(args, "start")),
                 date.fromisoformat(_string(args, "end")),
@@ -87,6 +104,8 @@ class AnalyticsTurn:
                 _string(args, "status", "Факт"),
                 _string(args, "purpose") or None,
                 ReportGroup(_string(args, "group", "total")),
+                tuple(name for name in residents if isinstance(name, str)),
+                top,
             )
             chart = _string(args, "chart_measure")
             measure = ChartMeasure(chart) if chart else None

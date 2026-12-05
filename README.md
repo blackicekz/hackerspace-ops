@@ -263,6 +263,11 @@ a group post.
 
 ### Budget bot logs
 
+Set `HACKERSPACE_FUNDRAISING_ENABLED=1` to enable scheduled rent appeals and the
+month-end budget report in the configured residents' chat. The administrator and
+accountant can trigger an appeal with `/fundraise`. The schedule uses Asia/Almaty.
+Ordinary group context requires Telegram to deliver ordinary messages to the bot.
+
 Use `docker compose logs --timestamps bot` and search for the reference in the
 administrator notification, for example `source=telegram:123:19`. At
 `HACKERSPACE_LOG_LEVEL=INFO`, logs show Telegram handling, receipt extraction,

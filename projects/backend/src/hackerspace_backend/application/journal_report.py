@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from re import fullmatch
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -37,6 +38,9 @@ _EXPENSE_ARTICLES = frozenset(
 )
 
 
+_HANDLE = r"@[A-Za-z0-9_]{1,32}"
+
+
 class DateAxis(StrEnum):
     PAID = "paid_on"
     TARGET = "target_month"
@@ -47,6 +51,7 @@ class ReportGroup(StrEnum):
     MONTH = "month"
     PURPOSE = "purpose"
     EXPENSE_ARTICLE = "expense_article"
+    RESIDENT = "resident"
 
 
 @dataclass(frozen=True)
@@ -57,6 +62,8 @@ class ReportQuery:
     status: str = "Факт"
     purpose: str | None = None
     group: ReportGroup = ReportGroup.TOTAL
+    residents: tuple[str, ...] = ()
+    top: int | None = None
 
     def __post_init__(self) -> None:
         if self.start >= self.end:
@@ -67,6 +74,18 @@ class ReportQuery:
             raise ValueError("choose Факт or План")
         if self.purpose is not None and self.purpose not in _PURPOSES:
             raise ValueError("choose a journal purpose")
+        if self.group is not ReportGroup.RESIDENT:
+            if self.residents or self.top is not None:
+                raise ValueError("use group=resident for Telegram handles or a ranking")
+            return
+        if self.purpose not in {None, "Взнос"}:
+            raise ValueError("the resident report counts contributions")
+        if self.residents and self.top is not None:
+            raise ValueError("choose explicit residents or a top ranking")
+        if len(self.residents) > 20 or any(not fullmatch(_HANDLE, name) for name in self.residents):
+            raise ValueError("provide up to 20 Telegram handles")
+        if self.top not in {None, 3, 5}:
+            raise ValueError("choose top 3 or top 5")
 
 
 @dataclass(frozen=True)
@@ -126,6 +145,10 @@ def build_report(
     if query.axis is DateAxis.TARGET and len(months) != len(labels):
         raise ValueError("ambiguous target period labels")
     groups: dict[str, ReportAmounts] = defaultdict(ReportAmounts)
+    residents = {name.casefold(): name for name in query.residents}
+    if query.group is ReportGroup.RESIDENT:
+        groups.update((name, ReportAmounts()) for name in residents.values())
+    ranking = query.group is ReportGroup.RESIDENT and not query.residents
     total = ReportAmounts()
     unknown = 0
     for row in rows:
@@ -134,6 +157,16 @@ def build_report(
             continue
         if query.group is ReportGroup.EXPENSE_ARTICLE and direction != "Расход":
             continue
+        handle = str(name).strip()
+        handle_key = handle.casefold()
+        if query.group is ReportGroup.RESIDENT:
+            if direction != "Приход" or purpose != "Взнос":
+                continue
+            if ranking:
+                if not fullmatch(_HANDLE, handle):
+                    continue
+            elif handle_key not in residents:
+                continue
         period = row.date if query.axis is DateAxis.PAID else months.get(str(label).strip())
         if period is None:
             unknown += 1
@@ -156,7 +189,15 @@ def build_report(
             groups[period.strftime("%Y-%m")] += movement
         elif query.group is ReportGroup.PURPOSE:
             groups[category] += movement
+        elif query.group is ReportGroup.RESIDENT:
+            groups[residents.get(handle_key, handle_key)] += movement
         elif query.group is ReportGroup.EXPENSE_ARTICLE:
             label = str(name) if name in _EXPENSE_ARTICLES else category
             groups[label] += movement
+    if ranking:
+        ranked = sorted(
+            ((name, amounts) for name, amounts in groups.items() if amounts.income_minor > 0),
+            key=lambda item: (-item[1].income_minor, item[0].casefold()),
+        )
+        return JournalReport(query, total, tuple(ranked[: query.top or 3]), unknown)
     return JournalReport(query, total, tuple(sorted(groups.items())), unknown)

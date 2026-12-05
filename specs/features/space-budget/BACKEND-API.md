@@ -105,7 +105,12 @@ With `HACKERSPACE_BUDGET_ANALYTICS_ENABLED=1`, `report_journal` is available to
 the same audiences as the journal. Pass `start` and exclusive `end` as ISO
 dates, and choose `paid_on` or `target_month`. Target-month boundaries must
 be the first day of a month. The default status is `Факт`. Reports accept a
-purpose and a grouping of `total`, `month`, `purpose` or `expense_article`.
+purpose and a grouping of `total`, `month`, `purpose`, `expense_article` or `resident`.
+For `resident`, supply up to 20 explicit Telegram handles in `residents`.
+This grouping matches handles case-insensitively and totals contribution rows
+by the resident credited in the journal, including contribution reversals.
+The result includes a zero group for each requested handle without matching rows.
+Use `target_month` to report credit for the month it applies to.
 Expense-article grouping uses expense rows and groups unrecognized article
 labels under their journal purpose.
 
@@ -117,3 +122,8 @@ one chart per reply. The report tool checks a common limit of 370 groups before
 rendering. An oversized chart returns complete totals and allows a revised
 request in the same turn. The group list sent to the model is a preview of up
 to 24 groups. The chart uses the complete selected series. The chart pipeline sends no rows or PNG bytes to the model.
+
+For a contribution leaderboard, pass `group=resident` without `residents`.
+The default is three leaders. Set `top=5` for five. Only rows with Telegram
+handles are eligible. The ranking includes positive net credited contributions
+after reversals, in descending order. Equal amounts are ordered by Telegram handle.

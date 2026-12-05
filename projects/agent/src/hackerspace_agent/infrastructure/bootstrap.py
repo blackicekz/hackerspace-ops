@@ -30,20 +30,21 @@ def build_application(
     token: str, test_chat_id: int, budget: TelegramBudget | None = None
 ) -> Application[Any, Any, Any, Any, Any, Any]:
     builder = ApplicationBuilder().token(token)
-    post_worker: asyncio.Task[None] | None = None
+    workers: list[asyncio.Task[None]] = []
 
     async def on_start(application: Application[Any, Any, Any, Any, Any, Any]) -> None:
-        nonlocal post_worker
         if budget is not None:
             await budget.deliver_notifications(application.bot)
             if budget.contribution_posts is not None:
-                post_worker = asyncio.create_task(budget.contribution_posts.run(application.bot))
+                workers.append(asyncio.create_task(budget.contribution_posts.run(application.bot)))
+            if budget.fundraising_enabled and budget.fundraising is not None:
+                workers.append(asyncio.create_task(budget.fundraising.run(application.bot)))
         trace("telegram.initialized", budget="enabled" if budget else "disabled")
 
     async def on_stop(application: Application[Any, Any, Any, Any, Any, Any]) -> None:
-        if post_worker is not None:
-            post_worker.cancel()
-            await asyncio.gather(post_worker, return_exceptions=True)
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
 
     builder.post_init(on_start).post_stop(on_stop)
     application = builder.build()
@@ -141,6 +142,22 @@ def build_application(
         )
         application.add_handler(CommandHandler("budget_accept", accept_budget_notice))
         application.add_handler(CommandHandler("budget_case", select_budget_case))
+
+        async def request_fundraising(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            await budget.request_fundraising(update, context.bot)
+
+        application.add_handler(CommandHandler("fundraise", request_fundraising))
+        application.add_handler(
+            MessageHandler(
+                filters.TEXT
+                & ~filters.COMMAND
+                & filters.Regex(
+                    r"(?i)^\s*(?:@BlackIceGhostBot[ ,]+)?(?:попрошайничай|попроси взносы)[.!]?\s*$"
+                ),
+                request_fundraising,
+            )
+        )
+
         application.add_handler(
             MessageHandler(
                 filters.ChatType.PRIVATE
@@ -153,7 +170,7 @@ def build_application(
             MessageHandler(
                 filters.ChatType.GROUPS
                 & ~filters.COMMAND
-                & (filters.Entity("mention") | filters.CaptionEntity("mention") | filters.REPLY),
+                & (filters.TEXT | filters.CaptionEntity("mention") | filters.REPLY),
                 handle_group_budget,
             )
         )

@@ -55,6 +55,7 @@ class BudgetConfig:
     journal_catalog_file: str | None = None
     analytics_enabled: bool = False
     contribution_posts_enabled: bool = False
+    fundraising_enabled: bool = False
 
 
 def load_budget_config(env: Mapping[str, str] | None = None) -> BudgetConfig | None:
@@ -88,4 +89,5 @@ def load_budget_config(env: Mapping[str, str] | None = None) -> BudgetConfig | N
         journal_catalog_file=source.get("HACKERSPACE_JOURNAL_CATALOG_FILE") or None,
         analytics_enabled=source.get("HACKERSPACE_BUDGET_ANALYTICS_ENABLED") == "1",
         contribution_posts_enabled=source.get("HACKERSPACE_CONTRIBUTION_POSTS_ENABLED") == "1",
+        fundraising_enabled=source.get("HACKERSPACE_FUNDRAISING_ENABLED") == "1",
     )

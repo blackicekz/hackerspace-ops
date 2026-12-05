@@ -445,8 +445,10 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 Call("record_allocation", {"lines": [contribution, donation]}, "propose"),
                 Reply("Предложение записано. Ждём подтверждения бухгалтера."),
             )
-            bot.send_message.return_value.message_id = 302
             await resident.handle(private_update(2, steps[1]["input"]["text"]), bot)
+            bot.send_message.assert_awaited_once()
+            bot.edit_message_text.assert_awaited_once()
+            self.assertEqual(301, bot.edit_message_text.await_args.kwargs["message_id"])
             (proposed,) = store.snapshot()
             provisional = expected["resident_allocation_recorded"]
             self.assertEqual(provisional["receipt_status"], proposed.payment.decision.status)
@@ -454,7 +456,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(provisional["agreed_rows"], len(proposed.payment.agreed))
             self.assertEqual([40_000, 20_000], [line.amount for line in proposed.payment.candidate])
             self.assertEqual(month, proposed.payment.candidate[1].period)
-            self.assertEqual(proposed.payment.id, store.payment_for_message("telegram:202:302"))
+            self.assertEqual(proposed.payment.id, store.payment_for_message("telegram:202:301"))
 
             accountant = runtime(
                 Call(
@@ -467,7 +469,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 Reply("Милый человек, 60 000 ₸ получены. Сердечное спасибо за донат!"),
             )
             await accountant.handle(
-                private_update(3, steps[2]["input"]["text"], actor=accountant_id, reply_to=302), bot
+                private_update(3, steps[2]["input"]["text"], actor=accountant_id, reply_to=301), bot
             )
             cases = store.snapshot()
             report = project_incoming(
@@ -660,14 +662,18 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             bot.send_photo.assert_awaited_once()
             self.assertIsNone(bot.send_photo.await_args.kwargs["reply_markup"])
 
-            bot.send_photo.reset_mock()
-            bot.send_photo.return_value.message_id = 302
+            SqliteBudgetStore(path).observe_telegram_identity(205, "beneficiary", resident=True)
             with_allocation = runtime(
                 Call(
                     "record_allocation",
                     {
                         "lines": [
-                            {"purpose": "contribution", "amount": 40000, "period": "2026-12-01"}
+                            {
+                                "purpose": "contribution",
+                                "amount": 40000,
+                                "period": "2026-12-01",
+                                "resident_id": "@beneficiary",
+                            }
                         ]
                     },
                     "plan",
@@ -683,15 +689,19 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("PNG", image.format)
                 self.assertGreater(image.height, image.width)
                 self.assertNotEqual(image.getpixel((0, 0)), image.getpixel((0, image.height - 1)))
-            caption = photo.kwargs["caption"]
-            profile = photo.kwargs["caption_entities"]
+            bot.edit_message_caption.assert_awaited_once()
+            edited = bot.edit_message_caption.await_args
+            self.assertEqual(301, edited.kwargs["message_id"])
+            caption = edited.kwargs["caption"]
+            profile = edited.kwargs["caption_entities"]
             self.assertIn("Прислал в Telegram: @test201", caption)
             self.assertIn("Отправитель по чеку: Имя В Чеке", caption)
             self.assertIn("Взнос: 40000 ₸ · 12.2026", caption)
+            self.assertIn("За кого взнос: @beneficiary", caption)
             store = SqliteBudgetStore(path)
             (case,) = store.snapshot()
             self.assertNotIn(case.payment.id, caption)
-            self.assertEqual(case.payment.id, store.payment_for_message("telegram:202:302"))
+            self.assertEqual(case.payment.id, store.payment_for_message("telegram:202:301"))
             bot.send_message.assert_not_called()
             bot.copy_message.assert_not_called()
 
@@ -699,10 +709,10 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             query = decision.callback_query
             query.message = MagicMock(spec=Message)
             query.message.chat_id = roles.accountant_id
-            query.message.message_id = 302
+            query.message.message_id = 301
             query.message.caption = caption
             query.message.caption_entities = tuple(profile)
-            query.data = photo.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+            query.data = edited.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
             query.id = "synthetic-yes"
             query.from_user.id = roles.accountant_id
             query.answer = AsyncMock()
@@ -752,7 +762,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 bot = AsyncMock(spec=Bot)
                 bot.send_message.return_value.chat_id = 202
                 bot.send_message.return_value.message_id = 301
-                await runtime._send_accountant_card(bot, proposal.source_ref, case.payment.id)
+                await runtime._send_accountant_card(bot, case.payment.id)
                 card = bot.send_message.await_args
                 self.assertEqual(roles.accountant_id, card.args[0])
                 self.assertIn(f"Прислал в Telegram: {submitter}", card.args[1])
@@ -767,7 +777,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 markup = card.kwargs["reply_markup"]
                 yes, no = markup.inline_keyboard[0]
                 self.assertEqual(("Да", "Нет"), (yes.text, no.text))
-                await runtime._send_accountant_card(bot, "telegram:201:4", case.payment.id)
+                await runtime._send_accountant_card(bot, case.payment.id)
                 bot.send_message.assert_awaited_once()
                 bot.copy_message.assert_not_called()
 
@@ -828,7 +838,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             budget.record_allocation(
                 accountant,
                 (
-                    AllocationLine(Purpose.CONTRIBUTION, 25_000, month, "201"),
+                    AllocationLine(Purpose.CONTRIBUTION, 25_000, month, "205"),
                     AllocationLine(Purpose.DONATION, 5_000),
                 ),
             )
@@ -890,6 +900,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             bot = AsyncMock(spec=Bot)
             bot.get_chat_member.return_value.status = "member"
             bot.get_chat_member.return_value.user.username = "resident"
+            bot.send_message.return_value.message_id = 812
             posts.queue(store.get(payment_id))
             await posts.deliver(bot)
             bot.send_message.assert_not_called()
@@ -906,7 +917,13 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             bot.send_message.assert_awaited_once()
             sent = bot.send_message.await_args
             self.assertEqual(-100123, sent.args[0])
-            self.assertIn("@resident, спасибо за поддержку спейса на 30 000 ₸", sent.args[1])
+            self.assertIn("Взнос зачтён: @resident. Спасибо за поддержку", sent.args[1])
+            self.assertIn("30 000 ₸", sent.args[1])
             self.assertIn("125 000,25 ₸", sent.args[1])
             self.assertIn("Домовой пляшет", sent.args[1])
-            self.assertEqual("tg://user?id=201", sent.kwargs["entities"][0].url)
+            bot.get_chat_member.assert_awaited_once_with(-100123, 205)
+            mention = sent.kwargs["entities"][0]
+            self.assertEqual("tg://user?id=205", mention.url)
+            self.assertEqual(
+                "@resident", sent.args[1][mention.offset : mention.offset + mention.length]
+            )

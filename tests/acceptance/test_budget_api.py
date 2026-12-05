@@ -313,6 +313,17 @@ class BudgetApiTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.budget.record_assertion(BudgetTurn(9, "unrelated", True), evidence)
         self.assertEqual((repeated,), self.store.snapshot())
+        self.store.observe_telegram_identity(8, "beneficiary", resident=True)
+        month = date(2026, 12, 1)
+        report = project_incoming(
+            self.store.snapshot(),
+            counterparties={case_id: "@payer"},
+            period_labels={month: "22Декабрь"},
+            resident_names=self.store.resident_display_names(),
+        )
+        self.assertEqual("@beneficiary", report.factual_rows[0].cells()[1])
+        self.assertEqual({month: 25_000}, self.budget.contribution_history(beneficiary))
+        self.assertEqual({}, self.budget.contribution_history(BudgetTurn(1, "check", True)))
 
     def test_receipt_for_configured_recipient_cannot_create_intermediary_route(self) -> None:
         async def replay() -> None:
@@ -569,9 +580,10 @@ class BudgetApiTest(unittest.TestCase):
             report.period_totals(),
         )
         self.assertTrue(all(row.paid_on == self.payment_date for row in report.factual_rows))
+        self.assertTrue(all(row.cells()[1] == "Участник спейса" for row in report.factual_rows))
 
-    def test_named_guest_donation_keeps_purpose_without_resident_profile(self) -> None:
-        guest = BudgetTurn(8, "guest")
+    def test_guest_donation_uses_telegram_name_instead_of_receipt_name(self) -> None:
+        guest = BudgetTurn(8, "guest", actor_label="Telegram name")
         claim = self.budget.record_assertion(
             guest,
             ReceiptEvidence(8_000, self.payment_date, "space-recipient", payer_label="Guest donor"),
@@ -598,7 +610,7 @@ class BudgetApiTest(unittest.TestCase):
             self.store.snapshot(), counterparties={}, period_labels={month: "22Декабрь"}
         )
         (row,) = report.factual_rows
-        self.assertEqual("Guest donor", row.cells()[1])
+        self.assertEqual("Telegram name", row.cells()[1])
         self.assertEqual("Flood cleanup", row.comment)
         self.assertEqual({(month, Purpose.DONATION): 8_000}, report.period_totals())
         self.assertEqual(8_000, report.net_cash_movement)

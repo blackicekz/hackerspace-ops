@@ -52,3 +52,27 @@
 4. Сверьте «Общая касса», «На руках у ГМ», «После ГМ» и «Факт в кассе». Пример с вымышленными цифрами. ГМ собрал 12 000 KZT, перечислил 6 000 KZT и оставил себе 6 000 KZT. Журнал показывает +12 000 и −6 000. Фактический приход спейса составляет 6 000 KZT. Формулы незакрытого остатка, частичные расчёты и округление нужно проверить по таблице. По одной строке технического расхода нельзя считать банковский перевод подтверждённым.
 
 [Пользовательские сценарии](SCENARIOS.md) · [Агентские сценарии и требования к backend](AGENT-SCENARIOS.md)
+
+### Resident chat fundraising
+
+The bot publishes a financial report based on actual journal rows dated in the closing
+month. The report may also invite residents to contribute toward the next month's rent.
+The next collection opens on the second if the report included an appeal, otherwise on
+the first. Follow-up appeals are due on the fifth and eighth. On the ninth the appeal
+becomes urgent. Starting on the tenth it is critical and repeats daily while rent is
+uncovered. The month-end report takes the place of the separate appeal on the last day.
+
+Automatic posts use Asia/Almaty. The report runs from 20:00 and other posts run from
+12:00. The rent target is 650,000 KZT. For automation, rent is covered if the journal
+shows it paid in full or if the current balance covers the unpaid portion. The administrator
+and accountant can also publish an appeal on demand via the Telegram `/fundraise` command.
+Each post includes the current journal balance. The assistant varies the opening and
+creative form using the last ten appeals. Posts are capped at 3,000 characters.
+
+Group replies use the active reply chain and separately receive up to ten recent messages
+in each of these categories: resident messages, bot messages, and resident replies to the bot.
+The recent context includes messages received by the bot from residents who accepted the
+provider notice. Receipt attachments are excluded. Telegram must deliver ordinary group
+messages for them to appear in this context.
+
+Enable the automatic schedule with `HACKERSPACE_FUNDRAISING_ENABLED=1`.

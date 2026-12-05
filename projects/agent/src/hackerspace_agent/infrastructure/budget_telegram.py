@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from hashlib import sha256
 from re import IGNORECASE, escape, sub
 from subprocess import SubprocessError
@@ -31,6 +32,7 @@ from hackerspace_agent.infrastructure.budget_analytics import BudgetAnalytics
 from hackerspace_agent.infrastructure.budget_bridge import BudgetBridge
 from hackerspace_agent.infrastructure.budget_group import GroupBudgetBridge
 from hackerspace_agent.infrastructure.contribution_posts import ContributionPosts
+from hackerspace_agent.infrastructure.fundraising import LOCAL_TZ, Fundraising
 
 _LOG = logging.getLogger(__name__)
 _NOTICE = (
@@ -101,6 +103,9 @@ class TelegramBudget:
         group_loop: BudgetLoop | None = None,
         analytics_enabled: bool = False,
         contribution_posts: ContributionPosts | None = None,
+        fundraising: Fundraising | None = None,
+        fundraising_enabled: bool = False,
+        administrator_id: int | None = None,
     ) -> None:
         self._budget = budget
         self._store = store
@@ -111,6 +116,29 @@ class TelegramBudget:
         self._group_loop = group_loop
         self._analytics = BudgetAnalytics() if analytics_enabled else None
         self.contribution_posts = contribution_posts
+        self.fundraising = fundraising
+        self.fundraising_enabled = fundraising_enabled
+        self._administrator_id = administrator_id
+
+    async def request_fundraising(self, update: Update, bot: Bot) -> None:
+        message = update.message
+        if not message or not message.from_user or message.from_user.is_bot:
+            return
+        if message.chat.type != "private" and message.chat_id != self._resident_chat_id:
+            return
+        if message.from_user.id not in {self._administrator_id, self._accountant_id}:
+            return
+        if self.fundraising is None:
+            await message.reply_text("Не могу прочитать бюджет и опубликовать сбор.")
+            return
+        try:
+            await self.fundraising.publish(bot, datetime.now(LOCAL_TZ).date(), manual=True)
+        except (OSError, TelegramError, ValueError) as error:
+            trace("fundraising.manual_error", level=logging.WARNING, error=error)
+            await message.reply_text("Не удалось опубликовать сбор.")
+            return
+        if message.chat.type == "private":
+            await message.reply_text("Призыв опубликован в чате резидентов.")
 
     async def accept_notice(self, update: Update) -> None:
         message = update.message
@@ -202,10 +230,24 @@ class TelegramBudget:
         reply_to_bot = (
             parent is not None and parent.from_user is not None and parent.from_user.id == bot.id
         )
+        consented = self._store.has_provider_notice(message.from_user.id)
+        if consented and message.text and message.effective_attachment is None:
+            self._store.record_group_context(
+                message.chat_id, message.message_id, "user", message.text[:3000]
+            )
+            if reply_to_bot:
+                self._store.record_group_context(
+                    message.chat_id, message.message_id, "reply", message.text[:3000]
+                )
         if not tagged and not reply_to_bot:
             return
         path = self._store.group_reply_path(message.chat_id, parent.message_id) if parent else ()
-        if not tagged and (not path or path[-1][0] != "assistant"):
+        public_post = (
+            self._store.group_assistant_message(message.chat_id, parent.message_id)
+            if reply_to_bot and parent is not None and not path
+            else None
+        )
+        if not tagged and not path and not public_post:
             await message.reply_text(
                 f"Контекста этой ветки у меня нет, милый человек. "
                 f"Тегни {mention} с вопросом — дальше можно отвечать реплаями.",
@@ -228,7 +270,7 @@ class TelegramBudget:
                     do_quote=False,
                 )
                 return
-            if not self._store.has_provider_notice(message.from_user.id):
+            if not consented:
                 await message.reply_text(
                     f"Милый человек, открой личку со мной и отправь /budget_accept. "
                     f"Ответы на вопросы в чате я готовлю с помощью OpenAI Codex. {private_url}",
@@ -243,6 +285,8 @@ class TelegramBudget:
                 local_date=message.date.astimezone(ZoneInfo("Asia/Almaty")).date(),
             )
             history = tuple(ChatMessage(role, content) for role, content, _ in path)
+            if public_post is not None:
+                history = (ChatMessage("assistant", public_post),)
             analytics = self._analytics.new_turn() if self._analytics else None
             bridge = GroupBudgetBridge(
                 self._budget,
@@ -251,6 +295,12 @@ class TelegramBudget:
                 member_count=lambda: self._member_count(bot),
                 last_contribution_month=path[-1][2] if path else None,
                 analytics=analytics,
+                recent_chat={
+                    kind: list(
+                        self._store.group_context(message.chat_id, kind, before=message.message_id)
+                    )
+                    for kind in ("user", "assistant", "reply", "fundraising")
+                },
             )
             async with _typing(bot, message.chat_id):
                 result = await self._group_loop.run(Request(text, history=history), bridge)
@@ -271,6 +321,9 @@ class TelegramBudget:
                 reply.message_id,
                 delivered_text,
                 contribution_month=_contribution_month(result.exchanges),
+            )
+            self._store.record_group_context(
+                message.chat_id, reply.message_id, "assistant", delivered_text[:3000]
             )
             await self.deliver_notifications(bot)
             trace("telegram.group_reply_delivered", outcome=result.inability or "replied")
@@ -402,25 +455,41 @@ class TelegramBudget:
                 for exchange in result.exchanges
             )
         ):
-            await self._send_accountant_card(bot, source, bridge.payment_id)
+            await self._send_accountant_card(bot, bridge.payment_id)
 
-    async def _send_accountant_card(self, bot: Bot, source: str, payment_id: str) -> None:
+    async def _send_accountant_card(self, bot: Bot, payment_id: str) -> None:
         case = self._store.get(payment_id)
         payment = case.payment
         if payment.decision.status is not ReceiptStatus.CLAIMED:
             return
         lines = payment.candidate or payment.agreed
         descriptions = []
+        names = self._store.resident_display_names()
         for line in lines:
             purpose = "Взнос" if line.purpose == "contribution" else "Донат"
             period = line.period.strftime("%m.%Y") if line.period else "без месяца"
-            descriptions.append(f"{purpose}: {line.amount} ₸ · {period}")
+            description = f"{purpose}: {line.amount} ₸ · {period}"
+            beneficiary = line.resident_id
+            if line.purpose == "contribution" and beneficiary not in {None, str(case.submitted_by)}:
+                name = names.get(beneficiary or "")
+                if name is None and beneficiary and beneficiary.isdecimal():
+                    try:
+                        member = await bot.get_chat_member(self._resident_chat_id, int(beneficiary))
+                    except TelegramError:
+                        name = "другой резидент (профиль недоступен)"
+                    else:
+                        name = (
+                            f"@{member.user.username}"
+                            if member.user.username
+                            else member.user.full_name
+                        )
+                description += f"\nЗа кого взнос: {name or 'другой резидент'}"
+            descriptions.append(description)
         summary = "\n".join(descriptions)
         keyboard = None
-        card_source = source
+        version = case.confirmation_version()
+        card_source = f"plan:{payment_id}:{version}"
         if any(line.period is not None for line in lines):
-            version = case.confirmation_version()
-            card_source = f"plan:{payment_id}:{version}"
             keyboard = InlineKeyboardMarkup(
                 [
                     [
@@ -452,10 +521,33 @@ class TelegramBudget:
             "«Да» подтверждает сумму, дату и разнесение, если оно указано. "
             "Если данные отличаются, ответьте на карточку."
         )
+        existing = self._store.accountant_card_message(payment_id)
         try:
-            card = await self._deliver_accountant_card(
-                bot, payment_id, body, submitter_link, keyboard
-            )
+            if existing is None:
+                card, has_caption = await self._deliver_accountant_card(
+                    bot, payment_id, body, submitter_link, keyboard
+                )
+                message_id = card.message_id
+                event = "telegram.accountant_card_delivered"
+            else:
+                message_id, has_caption = existing
+                if has_caption:
+                    await bot.edit_message_caption(
+                        chat_id=self._accountant_id,
+                        message_id=message_id,
+                        caption=body,
+                        caption_entities=[submitter_link],
+                        reply_markup=keyboard,
+                    )
+                else:
+                    await bot.edit_message_text(
+                        body,
+                        chat_id=self._accountant_id,
+                        message_id=message_id,
+                        entities=[submitter_link],
+                        reply_markup=keyboard,
+                    )
+                event = "telegram.accountant_card_updated"
         except TelegramError as error:
             trace(
                 "telegram.accountant_card_error",
@@ -465,9 +557,9 @@ class TelegramBudget:
             )
             return
         self._store.record_accountant_card(
-            card_source, _reference(card.chat_id, card.message_id), payment_id
+            card_source, self._accountant_id, message_id, payment_id, has_caption=has_caption
         )
-        trace("telegram.accountant_card_delivered", payment=payment_id)
+        trace(event, payment=payment_id)
 
     async def _deliver_accountant_card(
         self,
@@ -476,7 +568,7 @@ class TelegramBudget:
         body: str,
         profile: MessageEntity,
         keyboard: InlineKeyboardMarkup | None,
-    ) -> Message:
+    ) -> tuple[Message, bool]:
         media = self._store.receipt_media_for_payment(payment_id)
         # Reserve space for the result appended when the accountant decides.
         if media is not None and len(body.encode("utf-16-le")) <= 1900:
@@ -485,33 +577,36 @@ class TelegramBudget:
                 attachment = await bot.get_file(file_id)
                 content = await attachment.download_as_bytearray()
                 png = await asyncio.to_thread(receipt_photo, bytes(content), media_type)
-                return await bot.send_photo(
+                card = await bot.send_photo(
                     self._accountant_id,
                     InputFile(png, filename="receipt.png"),
                     caption=body,
                     caption_entities=[profile],
                     reply_markup=keyboard,
                 )
+                return card, True
             except (OSError, ValueError, SubprocessError, BadRequest) as error:
                 trace("telegram.accountant_photo_error", level=logging.WARNING, error=error)
                 if media_type == "application/pdf":
                     try:
-                        return await bot.send_document(
+                        card = await bot.send_document(
                             self._accountant_id,
                             file_id,
                             caption=body,
                             caption_entities=[profile],
                             reply_markup=keyboard,
                         )
+                        return card, True
                     except BadRequest as document_error:
                         trace(
                             "telegram.accountant_document_error",
                             level=logging.WARNING,
                             error=document_error,
                         )
-        return await bot.send_message(
+        card = await bot.send_message(
             self._accountant_id, body, entities=[profile], reply_markup=keyboard
         )
+        return card, False
 
     async def handle_decision_button(self, update: Update, bot: Bot) -> None:
         query = update.callback_query
@@ -600,6 +695,7 @@ class TelegramBudget:
             ):
                 continue
             history = _merge_history(self._store.chat_history(case.submitted_by, before=2**63 - 1))
+            names = self._store.resident_display_names()
             facts: dict[str, Json] = {
                 "accountant_reply": answer,
                 "received_amount_kzt": payment.cash_amount,
@@ -609,6 +705,10 @@ class TelegramBudget:
                         "purpose": line.purpose.value,
                         "amount_kzt": line.amount,
                         "period": line.period.isoformat() if line.period else None,
+                        "credited_to_other_resident": (
+                            line.resident_id not in {None, str(case.submitted_by)}
+                        ),
+                        "beneficiary": names.get(line.resident_id or ""),
                     }
                     for line in payment.factual_lines
                 ],

@@ -43,6 +43,7 @@ class GroupBudgetBridge:
         member_count: MemberCount | None = None,
         last_contribution_month: str | None = None,
         analytics: AnalyticsTurn | None = None,
+        recent_chat: dict[str, Json] | None = None,
     ) -> None:
         self._budget = budget
         self._turn = turn
@@ -50,10 +51,12 @@ class GroupBudgetBridge:
         self._member_count = member_count
         self._last_contribution_month = last_contribution_month
         self._analytics = analytics
+        self._recent_chat = recent_chat
 
     async def read_context(self) -> dict[str, Json]:
         return {
             "scope": "resident_group",
+            "recent_chat": self._recent_chat,
             "private_chat_url": self._private_chat_url,
             "last_contribution_summary_month": self._last_contribution_month,
             "today": self._turn.local_date.isoformat() if self._turn.local_date else None,

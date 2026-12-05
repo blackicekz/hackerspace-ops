@@ -62,6 +62,111 @@ def _budget(path: Path, sheet: str = _SHEET) -> tuple[Budget, SqliteBudgetStore]
 
 
 class JournalReportTest(unittest.IsolatedAsyncioTestCase):
+    async def test_ranks_credited_residents_after_reversals(self) -> None:
+        with TemporaryDirectory() as tmp:
+            entries = [
+                ("@first", 50_000, "Взнос", "Факт"),
+                ("@FIRST", -30_000, "Взнос", "Факт"),
+                ("@second", 35_000, "Взнос", "Факт"),
+                ("@third", 25_000, "Взнос", "Факт"),
+                ("@fourth", 10_000, "Взнос", "Факт"),
+                ("@fifth", 5_000, "Взнос", "Факт"),
+                ("@sixth", 1_000, "Взнос", "Факт"),
+                ("@donor", 100_000, "Донат", "Факт"),
+                ("@pending", 90_000, "Взнос", "План"),
+                ("Unverified name", 80_000, "Взнос", "Факт"),
+            ]
+            sheet = json.dumps(
+                {
+                    "values": [
+                        [
+                            "01.12.2026",
+                            name,
+                            "Приход",
+                            amount,
+                            amount,
+                            "21Ноябрь",
+                            purpose,
+                            status,
+                            "",
+                        ]
+                        for name, amount, purpose, status in entries
+                    ]
+                    + [["", "Текущий баланс", "", 0]]
+                }
+            )
+            budget, _ = _budget(Path(tmp) / "budget.sqlite", sheet)
+            for top in (3, 5):
+                result = (
+                    await BudgetAnalytics()
+                    .new_turn()
+                    .execute(
+                        budget,
+                        BudgetTurn(201, "ranking", True),
+                        Call(
+                            "report_journal",
+                            {
+                                "start": "2026-10-01",
+                                "end": "2026-12-01",
+                                "axis": "target_month",
+                                "group": "resident",
+                                "top": top,
+                            },
+                            "ranking",
+                        ),
+                    )
+                )
+                self.assertEqual(Outcome.OK, result.outcome)
+                groups = result.data["groups"]
+                assert isinstance(groups, list)
+                self.assertEqual(
+                    ["@second", "@third", "@first", "@fourth", "@fifth"][:top],
+                    [group["label"] for group in groups if isinstance(group, dict)],
+                )
+
+    async def test_reports_credited_contributions_by_requested_handle(self) -> None:
+        with TemporaryDirectory() as tmp:
+            sheet = _SHEET.replace('"Resident"', '"@Evgenius123"').replace(
+                ' ["","Текущий баланс","",88775]',
+                ' ["01.12.2026","@underbird","Приход",40000,40000,'
+                '"21Ноябрь","Взнос","Факт",""],'
+                ' ["30.11.2026","@underbird","Приход",3000,3000,'
+                '"21Ноябрь","Донат","Факт",""],'
+                ' ["","Текущий баланс","",88775]',
+            )
+            budget, _ = _budget(Path(tmp) / "budget.sqlite", sheet)
+            result = (
+                await BudgetAnalytics()
+                .new_turn()
+                .execute(
+                    budget,
+                    BudgetTurn(201, "resident-comparison", True),
+                    Call(
+                        "report_journal",
+                        {
+                            "start": "2026-11-01",
+                            "end": "2026-12-01",
+                            "axis": "target_month",
+                            "group": "resident",
+                            "residents": ["@evgenius123", "@underbird", "@no_contributions"],
+                        },
+                        "comparison",
+                    ),
+                )
+            )
+            self.assertEqual(Outcome.OK, result.outcome)
+            groups = result.data["groups"]
+            assert isinstance(groups, list)
+            self.assertEqual(
+                {"@evgenius123": "40 000", "@underbird": "40 000", "@no_contributions": "0"},
+                {
+                    group["label"]: group["income_kzt"]
+                    for group in groups
+                    if isinstance(group, dict)
+                },
+            )
+            self.assertEqual(1, result.data["unknown_period_rows"])
+
     async def test_month_axes_exact_money_and_access(self) -> None:
         with TemporaryDirectory() as tmp:
             budget, store = _budget(Path(tmp) / "budget.sqlite")

@@ -20,6 +20,7 @@ from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
 from hackerspace_agent.infrastructure.config import BudgetConfig, ConfigurationError
 from hackerspace_agent.infrastructure.contribution_posts import ContributionPosts
+from hackerspace_agent.infrastructure.fundraising import Fundraising
 
 
 class UuidIdentifierGenerator:
@@ -96,6 +97,18 @@ def build_budget(config: BudgetConfig) -> TelegramBudget:
         if reader is not None and config.contribution_posts_enabled
         else None
     )
+    catalog = Path(config.journal_catalog_file) if config.journal_catalog_file else None
+    fundraising = (
+        Fundraising(
+            store,
+            loop,
+            config.resident_chat_id,
+            reader.load,
+            lambda: _period_labels(catalog) if catalog is not None else {},
+        )
+        if reader is not None
+        else None
+    )
     return TelegramBudget(
         service,
         store,
@@ -106,4 +119,7 @@ def build_budget(config: BudgetConfig) -> TelegramBudget:
         group_loop=BudgetLoop(provider, (*GROUP_TOOLS, *report_tools)),
         analytics_enabled=config.analytics_enabled,
         contribution_posts=posts,
+        fundraising=fundraising,
+        fundraising_enabled=config.fundraising_enabled,
+        administrator_id=config.administrator_id,
     )
