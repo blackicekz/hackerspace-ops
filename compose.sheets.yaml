@@ -1,0 +1,51 @@
+services:
+  bot:
+    environment:
+      HACKERSPACE_BUDGET_SHEET_ID: ${HACKERSPACE_BUDGET_EXPORT_SHEET_ID:?set the budget spreadsheet ID}
+      HACKERSPACE_SHEETS_SERVICE_ACCOUNT_FILE: /run/google-service-account.json
+      HACKERSPACE_JOURNAL_CATALOG_FILE: /run/budget-catalog.json
+    volumes:
+      - type: bind
+        source: ${HACKERSPACE_GOOGLE_SERVICE_ACCOUNT_FILE:?set the external service account file}
+        target: /run/google-service-account.json
+        read_only: true
+      - type: bind
+        source: ${HACKERSPACE_BUDGET_CATALOG:?set the journal catalog file}
+        target: /run/budget-catalog.json
+        read_only: true
+
+  budget-exporter:
+    build:
+      context: .
+      target: runtime
+    restart: unless-stopped
+    depends_on:
+      - bot
+    command:
+      - python
+      - -m
+      - hackerspace_backend.infrastructure.budget_export
+      - /var/lib/hackerspace/budget.sqlite
+      - /run/budget-catalog.json
+      - ${HACKERSPACE_BUDGET_EXPORT_SHEET_ID:?set the budget spreadsheet ID}
+      - ${HACKERSPACE_BUDGET_JOURNAL_TAB_ID:?set the journal tab ID}
+      - --append-journal
+      - --watch
+      - "10"
+      - --service-account-file
+      - /run/google-service-account.json
+    volumes:
+      - budget-data:/var/lib/hackerspace
+      - type: bind
+        source: ${HACKERSPACE_GOOGLE_SERVICE_ACCOUNT_FILE:?set the external service account file}
+        target: /run/google-service-account.json
+        read_only: true
+      - type: bind
+        source: ${HACKERSPACE_BUDGET_CATALOG:?set the journal catalog file}
+        target: /run/budget-catalog.json
+        read_only: true
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"

@@ -1,0 +1,685 @@
+import asyncio
+import json
+import sqlite3
+import unittest
+from contextlib import closing
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from hackerspace_agent.budget_loop import Call, Json, Outcome
+from hackerspace_agent.infrastructure.budget_bridge import BudgetBridge
+from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
+from hackerspace_backend.application.budget import (
+    AdminNotification,
+    Budget,
+    BudgetRoles,
+    BudgetTurn,
+    InabilityReason,
+    ReceiptEvidence,
+    RecipientMismatch,
+    RecipientUnknown,
+)
+from hackerspace_backend.application.budget_reports import project_incoming
+from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, ReceiptStatus
+from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLine
+from hackerspace_backend.domain.budget_tariff import TariffVersion
+
+
+class Identifiers:
+    def new_id(self) -> str:
+        return uuid4().hex
+
+
+class BudgetApiTest(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "budget.sqlite"
+        self.store = SqliteBudgetStore(self.path)
+        self.budget = Budget(
+            self.store,
+            Identifiers(),
+            self.store,
+            BudgetRoles(accountant_id=2, administrator_id=3, events_lead_id=4),
+            frozenset({"space-recipient", "+7 (700) 123-45-67"}),
+        )
+        self.payment_date = date(2026, 12, 2)
+
+    def test_resident_proposes_split_and_only_accountant_confirms(self) -> None:
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "receipt", is_resident=True, actor_label="@resident"),
+            ReceiptEvidence(60_000, self.payment_date, "space-recipient", payer_label="Bank name"),
+        )
+        case_id = claim.payment.id
+        resident = BudgetTurn(1, "resident-split", is_resident=True, payment_id=case_id)
+        accountant = BudgetTurn(2, "accountant-reply", payment_id=case_id)
+        month = date(2026, 12, 1)
+        contribution = AllocationLine(
+            Purpose.CONTRIBUTION, 40_000, month, "resident-1", "resident-plus"
+        )
+        donation = AllocationLine(Purpose.DONATION, 20_000, month)
+        proposed = self.budget.record_allocation(
+            resident, (contribution, AllocationLine(Purpose.DONATION, 20_000, date(2026, 11, 1)))
+        )
+        self.assertEqual((contribution, donation), proposed.payment.candidate)
+        self.assertEqual(60_000, proposed.payment.plan_amount)
+        self.assertEqual((), self.store.notifications())
+
+        with self.assertRaises(PermissionError):
+            self.budget.record_receipt_decision(resident, ReceiptStatus.CONFIRMED)
+        self.budget.report_inability(resident, InabilityReason.FORBIDDEN)
+        self.assertEqual(
+            (AdminNotification(3, "resident-split", case_id, InabilityReason.FORBIDDEN),),
+            SqliteBudgetStore(self.path).notifications(),
+        )
+        self.assertEqual(proposed, self.budget.read_case(accountant))
+
+        labels = {month: "22Декабрь"}
+        parties: dict[str, str] = {}
+        planned = project_incoming(
+            self.store.snapshot(), counterparties=parties, period_labels=labels
+        )
+        self.assertEqual(60_000, planned.claimed_amount)
+        self.assertEqual(
+            [(40_000, month, "План"), (20_000, month, "План")],
+            [(row.amount, row.target_month, row.status) for row in planned.planned_rows],
+        )
+        self.assertEqual((), planned.factual_rows)
+        confirmed = self.budget.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=60_000,
+            received_on=self.payment_date,
+        )
+        self.assertEqual(60_000, confirmed.payment.cash_amount)
+        pending = project_incoming(
+            self.store.snapshot(), counterparties=parties, period_labels=labels
+        )
+        self.assertEqual(60_000, pending.confirmed_unallocated)
+        self.assertEqual((), pending.factual_rows)
+
+        donation = AllocationLine(Purpose.DONATION, 20_000, month, comment="Workshop")
+        agreed = self.budget.record_allocation(accountant, (contribution, donation))
+        reopened = SqliteBudgetStore(self.path)
+        self.assertEqual(agreed, reopened.get(case_id))
+        report = project_incoming(reopened.snapshot(), counterparties=parties, period_labels=labels)
+        self.assertEqual(60_000, report.confirmed_amount)
+        self.assertEqual(0, report.confirmed_unallocated)
+        self.assertEqual(
+            {(month, Purpose.CONTRIBUTION): 40_000, (month, Purpose.DONATION): 20_000},
+            report.period_totals(),
+        )
+        self.assertEqual(
+            (
+                "02.12.2026",
+                "@resident",
+                "Приход",
+                20_000,
+                20_000,
+                "22Декабрь",
+                "Донат",
+                "Факт",
+                "Workshop",
+            ),
+            report.factual_rows[1].cells(),
+        )
+
+    def test_refund_affects_cash_before_allocation_and_caps_reversals(self) -> None:
+        accountant = BudgetTurn(2, "receipt")
+        case = self.budget.record_assertion(
+            accountant, ReceiptEvidence(25_000, self.payment_date, "space-recipient")
+        )
+        case_id = case.payment.id
+        accountant = BudgetTurn(2, "decision", payment_id=case_id)
+        month = date(2026, 12, 1)
+        self.budget.record_allocation(
+            accountant, (AllocationLine(Purpose.CONTRIBUTION, 25_000, month, "resident"),)
+        )
+        self.budget.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=25_000,
+            received_on=self.payment_date,
+        )
+        payout_turn = BudgetTurn(2, "payout")
+        payout_date = date(2026, 12, 20)
+        refund = self.budget.record_refund(
+            payout_turn, amount=10_000, paid_on=payout_date, recipient="payer"
+        )
+        self.assertEqual(
+            refund,
+            self.budget.record_refund(
+                payout_turn, amount=10_000, paid_on=payout_date, recipient="payer"
+            ),
+        )
+
+        def report_after_reopen() -> tuple[int, list[int]]:
+            cases, refunds = SqliteBudgetStore(self.path).report_snapshot()
+            report = project_incoming(
+                cases,
+                refunds=refunds,
+                counterparties={case_id: "@resident"},
+                period_labels={month: "22Декабрь"},
+            )
+            return report.net_cash_movement, [row.amount for row in report.factual_rows]
+
+        self.assertEqual((15_000, [25_000]), report_after_reopen())
+        source = ContributionSource(case_id, 0)
+        bridge = BudgetBridge(self.budget, accountant)
+
+        async def allocate_via_agent_api() -> None:
+            limit = await bridge.execute(
+                Call("set_refund_limit", {"position": 0, "amount": 15_000}, "limit")
+            )
+            self.assertEqual(Outcome.OK, limit.outcome)
+            for _ in range(2):
+                allocated = await bridge.execute(
+                    Call(
+                        "allocate_refund",
+                        {"refund_id": refund.id, "lines": [{"position": 0, "amount": 10_000}]},
+                        "allocate",
+                    )
+                )
+                self.assertEqual(Outcome.OK, allocated.outcome)
+
+        asyncio.run(allocate_via_agent_api())
+        self.assertEqual((15_000, [25_000, -10_000]), report_after_reopen())
+        second = self.budget.record_refund(
+            BudgetTurn(2, "another-payout"), amount=6_000, paid_on=payout_date, recipient="payer"
+        )
+        with self.assertRaises(ValueError):
+            self.budget.allocate_refund(accountant, second.id, (RefundLine(source, 6_000),))
+        self.assertEqual((9_000, [25_000, -10_000]), report_after_reopen())
+
+    def test_bridge_binds_case_and_actor_from_trusted_turn(self) -> None:
+        async def exercise() -> None:
+            guest = BudgetBridge(self.budget, BudgetTurn(5, "guest-receipt"))
+            outcome = await guest.execute(
+                Call(
+                    "record_claim",
+                    {"amount": 25_000, "paid_on": "2026-12-02", "recipient": "space-recipient"},
+                    "model-claim",
+                )
+            )
+            self.assertEqual(Outcome.OK, outcome.outcome)
+            self.assertIsNotNone(guest.payment_id)
+            denied = await guest.execute(
+                Call(
+                    "confirm_receipt",
+                    {"amount": 25_000, "received_on": "2026-12-02", "actor_id": 2},
+                    "model-confirm",
+                )
+            )
+            self.assertEqual(Outcome.FORBIDDEN, denied.outcome)
+            accountant = BudgetBridge(
+                self.budget, BudgetTurn(2, "accountant", payment_id=guest.payment_id)
+            )
+            confirmed = await accountant.execute(
+                Call(
+                    "confirm_receipt",
+                    {"amount": 25_000, "received_on": "2026-12-02"},
+                    "model-confirm-true",
+                )
+            )
+            self.assertEqual(Outcome.OK, confirmed.outcome)
+            self.assertEqual(25_000, confirmed.data["confirmed_amount"])
+
+        asyncio.run(exercise())
+
+    def test_context_exposes_tariffs_and_only_recorded_months(self) -> None:
+        starts = date(2026, 11, 1)
+        service = Budget(
+            self.store,
+            Identifiers(),
+            self.store,
+            BudgetRoles(2, 3, 4),
+            frozenset({"space-recipient"}),
+            (TariffVersion("resident-plus", "Резидент+", 40_000, starts),),
+        )
+        payment = service.record_assertion(
+            BudgetTurn(1, "receipt", True),
+            ReceiptEvidence(40_000, self.payment_date, "space-recipient"),
+        ).payment
+        month = date(2026, 12, 1)
+        resident = BudgetTurn(1, "resident", True, payment.id, self.payment_date)
+        proposal = service.record_allocation(
+            resident,
+            (
+                AllocationLine(
+                    Purpose.CONTRIBUTION, 40_000, month, tariff_version_id="resident-plus"
+                ),
+            ),
+        ).payment
+        accountant = BudgetTurn(2, "accountant", payment_id=payment.id)
+        service.record_allocation(accountant, proposal.candidate)
+        service.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=40_000,
+            received_on=self.payment_date,
+        )
+        context = asyncio.run(BudgetBridge(service, resident).read_context())
+        self.assertEqual(
+            [{"id": "resident-plus", "name": "Резидент+", "amount": 40_000}], context["tariffs"]
+        )
+        self.assertEqual({"2026-12": 40_000}, context["contributions_by_month"])
+
+    def test_repeat_claim_uses_evidence_identity(self) -> None:
+        receipt = ReceiptEvidence(25_000, self.payment_date, "space-recipient", "bank-ref-1")
+        initial = self.budget.record_assertion(BudgetTurn(1, "receipt", True), receipt)
+        repeat = self.budget.record_assertion(BudgetTurn(1, "forwarded", True), receipt)
+        self.assertEqual(initial, repeat)
+        same_amount = ReceiptEvidence(25_000, self.payment_date, "space-recipient", "bank-ref-2")
+        another = self.budget.record_assertion(BudgetTurn(1, "another", True), same_amount)
+        self.assertNotEqual(initial.payment.id, another.payment.id)
+
+    def test_unknown_or_incorrect_recipient_does_not_create_a_claim(self) -> None:
+        resident = BudgetTurn(1, "receipt", is_resident=True)
+        with self.assertRaises(RecipientUnknown):
+            self.budget.record_assertion(resident, ReceiptEvidence(25_000, self.payment_date, None))
+        with self.assertRaises(RecipientMismatch):
+            self.budget.record_assertion(
+                resident, ReceiptEvidence(25_000, self.payment_date, "another-recipient")
+            )
+        self.assertEqual((), self.store.notifications())
+
+    def test_receipt_resent_by_credited_resident_preserves_original_payer(self) -> None:
+        evidence = ReceiptEvidence(
+            25_000, self.payment_date, "space-recipient", "bank-ref", "Original payer"
+        )
+        claimed = self.budget.record_assertion(BudgetTurn(1, "original", True), evidence)
+        case_id = claimed.payment.id
+        accountant = BudgetTurn(2, "confirm", payment_id=case_id)
+        allocation = (
+            AllocationLine(Purpose.CONTRIBUTION, 25_000, date(2026, 12, 1), resident_id="8"),
+        )
+        self.budget.record_allocation(accountant, allocation)
+        self.budget.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=25_000,
+            received_on=self.payment_date,
+        )
+        beneficiary = BudgetTurn(8, "forwarded", True, case_id)
+        repeated = self.budget.record_assertion(beneficiary, evidence)
+        self.assertEqual(case_id, repeated.payment.id)
+        self.assertEqual(1, repeated.submitted_by)
+        self.assertEqual("Original payer", repeated.evidence.payer_label)
+        self.assertEqual(allocation, self.budget.read_case(beneficiary).payment.factual_lines)
+        with self.assertRaises(PermissionError):
+            self.budget.record_allocation(beneficiary, allocation)
+        with self.assertRaises(ValueError):
+            self.budget.record_assertion(BudgetTurn(9, "unrelated", True), evidence)
+        self.assertEqual((repeated,), self.store.snapshot())
+        self.store.observe_telegram_identity(8, "beneficiary", resident=True)
+        month = date(2026, 12, 1)
+        report = project_incoming(
+            self.store.snapshot(),
+            counterparties={case_id: "@payer"},
+            period_labels={month: "22Декабрь"},
+            resident_names=self.store.resident_display_names(),
+        )
+        self.assertEqual("@beneficiary", report.factual_rows[0].cells()[1])
+        self.assertEqual({month: 25_000}, self.budget.contribution_history(beneficiary))
+        self.assertEqual({}, self.budget.contribution_history(BudgetTurn(1, "check", True)))
+
+    def test_receipt_for_configured_recipient_cannot_create_intermediary_route(self) -> None:
+        async def replay() -> None:
+            turn = BudgetTurn(1, "direct-receipt", True)
+            receipt: dict[str, Json] = {
+                "recipient": "space-recipient",
+                "amount": "50000",
+                "currency": "KZT",
+                "date": self.payment_date.isoformat(),
+            }
+            bridge = BudgetBridge(self.budget, turn, receipt)
+            self.assertEqual("space", (await bridge.read_context())["receipt_destination"])
+            route = await bridge.execute(
+                Call(
+                    "record_intermediary_transfer",
+                    {"intermediary_id": 2, "asset": "KZT", "reported_amount": "50000"},
+                    "wrong-tool",
+                )
+            )
+            self.assertEqual(Outcome.CLARIFY, route.outcome)
+            self.assertEqual("direct_space_receipt", route.data["reason"])
+            self.assertNotIn("route_id", route.data)
+            claim = await bridge.execute(Call("record_claim", {}, "direct"))
+            self.assertEqual(Outcome.OK, claim.outcome)
+            (case,) = self.store.snapshot()
+            self.assertEqual(50_000, case.payment.claimed_amount)
+            self.assertEqual(ReceiptStatus.CLAIMED, case.payment.decision.status)
+
+            conflicting = BudgetBridge(
+                self.budget, turn, {**receipt, "recipient_account": "different-account"}
+            )
+            self.assertEqual("different", (await conflicting.read_context())["receipt_destination"])
+            rejected = await conflicting.execute(Call("record_claim", {}, "different"))
+            self.assertEqual("recipient_mismatch", rejected.data["reason"])
+
+        asyncio.run(replay())
+
+    def test_intermediary_route_creates_only_the_space_receipt(self) -> None:
+        month = date(2026, 12, 1)
+        resident = BudgetTurn(1, "first-leg", True)
+        self.store.observe_telegram_identity(8, "intermediary", resident=True)
+        result = asyncio.run(
+            BudgetBridge(self.budget, resident).execute(
+                Call(
+                    "record_intermediary_transfer",
+                    {
+                        "intermediary_username": "@intermediary",
+                        "asset": "USDT",
+                        "reported_amount": "50",
+                        "period": month.isoformat(),
+                    },
+                    "first-leg",
+                )
+            )
+        )
+        self.assertEqual(Outcome.OK, result.outcome)
+        route_id = str(result.data["route_id"])
+        self.assertEqual((), self.store.snapshot())
+        route = SqliteBudgetStore(self.path).get_intermediary(route_id)
+        self.assertEqual(8, route.intermediary_id)
+
+        intermediary = BudgetTurn(8, "space-leg", True)
+        evidence = ReceiptEvidence(25_000, self.payment_date, "space-recipient", "actual-bank-id")
+        with self.assertRaises(PermissionError):
+            self.budget.record_assertion(resident, evidence, route_id=route.id)
+        claim = self.budget.record_assertion(intermediary, evidence, route_id=route.id)
+        self.assertEqual(0, claim.payment.cash_amount)
+        self.assertEqual("1", claim.payment.candidate[0].resident_id)
+        replay = self.budget.record_assertion(intermediary, evidence, route_id=route.id)
+        self.assertEqual(claim, replay)
+        with self.assertRaises(ValueError):
+            self.budget.record_assertion(
+                BudgetTurn(8, "different-leg", True),
+                ReceiptEvidence(25_000, self.payment_date, "space-recipient", "other-bank-id"),
+                route_id=route.id,
+            )
+
+        accountant = BudgetTurn(2, "confirmation", payment_id=claim.payment.id)
+        self.budget.record_allocation(accountant, claim.payment.candidate)
+        final = self.budget.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=25_000,
+            received_on=self.payment_date,
+        )
+        self.assertEqual((final,), self.store.snapshot())
+        self.assertEqual(25_000, final.payment.cash_amount)
+        self.assertEqual({month: 25_000}, self.budget.contribution_history(resident))
+
+    def test_accountant_manual_receipt_is_confirmed_and_repeat_is_one_payment(self) -> None:
+        accountant = BudgetTurn(2, "known-receipt")
+        evidence = ReceiptEvidence(
+            25_000, self.payment_date, "space-recipient", "bank-known", "Payer"
+        )
+        with self.assertRaises(PermissionError):
+            self.budget.record_known_receipt(BudgetTurn(1, "not-accountant", True), evidence)
+        claimed = self.budget.record_assertion(BudgetTurn(1, "claim", True), evidence)
+
+        bridge = BudgetBridge(self.budget, accountant)
+        result = asyncio.run(
+            bridge.execute(
+                Call(
+                    "record_known_receipt",
+                    {
+                        "amount": 25_000,
+                        "received_on": self.payment_date.isoformat(),
+                        "transaction_ref": "bank-known",
+                        "recipient": "space-recipient",
+                        "payer_label": "Payer",
+                    },
+                    "known",
+                )
+            )
+        )
+        self.assertEqual(Outcome.OK, result.outcome)
+        self.assertEqual(claimed.payment.id, bridge.payment_id)
+        merged = self.budget.record_known_receipt(accountant, evidence)
+        self.assertEqual(25_000, merged.payment.cash_amount)
+        self.assertEqual((), merged.payment.factual_lines)
+        direct = self.budget.record_known_receipt(
+            BudgetTurn(2, "direct"),
+            ReceiptEvidence(15_000, self.payment_date, None, payer_label="Another payer"),
+        )
+        statuses = tuple(decision.status for decision in direct.payment.decisions)
+        self.assertEqual((ReceiptStatus.CONFIRMED,), statuses)
+        self.assertEqual(2, len(self.store.snapshot()))
+
+    def test_accountant_attachment_confirms_same_claim_by_fingerprint(self) -> None:
+        evidence: dict[str, Json] = {
+            "amount": "25000",
+            "date": self.payment_date.isoformat(),
+            "recipient": "space-recipient",
+            "currency": "KZT",
+            "sender": "Payer",
+        }
+        claim = BudgetBridge(self.budget, BudgetTurn(1, "resident-pdf", True), evidence, "file")
+        received = BudgetBridge(self.budget, BudgetTurn(2, "accountant-pdf"), evidence, "file")
+        first = asyncio.run(claim.execute(Call("record_claim", {}, "claim")))
+        second = asyncio.run(received.execute(Call("record_known_receipt", {}, "received")))
+        self.assertEqual(Outcome.OK, first.outcome)
+        self.assertEqual(Outcome.OK, second.outcome)
+        self.assertEqual(first.data["case_id"], second.data["case_id"])
+        (saved,) = self.store.snapshot()
+        self.assertEqual(25_000, saved.payment.cash_amount)
+
+    def test_select_payment_is_accountant_only_and_binds_without_confirming(self) -> None:
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "claim-for-selection", True),
+            ReceiptEvidence(25_000, self.payment_date, "space-recipient"),
+        )
+        select = Call("select_payment", {"payment_id": claim.payment.id}, "select")
+        resident = BudgetBridge(self.budget, BudgetTurn(1, "self-select", True))
+        accountant = BudgetBridge(self.budget, BudgetTurn(2, "accountant-select"))
+        self.assertEqual(Outcome.FORBIDDEN, asyncio.run(resident.execute(select)).outcome)
+        result = asyncio.run(accountant.execute(select))
+        self.assertEqual(Outcome.OK, result.outcome)
+        self.assertEqual(claim.payment.id, accountant.payment_id)
+        self.assertEqual(ReceiptStatus.CLAIMED, result.data["status"])
+        self.assertEqual([], result.data["factual_contributions"])
+        confirmed = asyncio.run(
+            accountant.execute(
+                Call(
+                    "confirm_receipt",
+                    {"amount": 25_000, "received_on": self.payment_date.isoformat()},
+                    "confirm",
+                )
+            )
+        )
+        self.assertEqual(ReceiptStatus.CONFIRMED, confirmed.data["status"])
+
+    def test_future_transfer_is_a_clarification_without_a_payment(self) -> None:
+        bridge = BudgetBridge(
+            self.budget, BudgetTurn(1, "future", True, local_date=date(2026, 12, 1))
+        )
+        result = asyncio.run(
+            bridge.execute(
+                Call(
+                    "record_claim",
+                    {"amount": 25_000, "paid_on": "2026-12-02", "recipient": "space-recipient"},
+                    "claim",
+                )
+            )
+        )
+        self.assertEqual(Outcome.CLARIFY, result.outcome)
+        self.assertEqual((), self.store.snapshot())
+
+    def test_model_arguments_cannot_replace_extracted_recipient_or_currency(self) -> None:
+        args: dict[str, Json] = {
+            "amount": 25_000,
+            "paid_on": self.payment_date.isoformat(),
+            "recipient": "space-recipient",
+            "currency": "KZT",
+        }
+        call = Call("record_claim", args, "claim")
+        evidence: dict[str, Json] = {
+            "amount": "25000",
+            "date": self.payment_date.isoformat(),
+            "recipient": "another-recipient",
+            "currency": "KZT",
+        }
+        turn = BudgetTurn(1, "attachment", True)
+        for attachment in (
+            evidence,
+            {**evidence, "recipient": None},
+            {**evidence, "recipient": "space-recipient", "currency": "USD"},
+        ):
+            result = asyncio.run(BudgetBridge(self.budget, turn, attachment).execute(call))
+            self.assertEqual(Outcome.CLARIFY, result.outcome)
+        mismatch = {**evidence, "recipient": "space-recipient", "recipient_account": "+77009999999"}
+        result = asyncio.run(BudgetBridge(self.budget, turn, mismatch).execute(call))
+        self.assertEqual(Outcome.CLARIFY, result.outcome)
+        self.assertIn("Вы уверены, что это правильная квитанция?", str(result.data["question"]))
+        self.assertEqual((), self.store.snapshot())
+        valid = {
+            **evidence,
+            "recipient_account": "8 (700) 123-45-67",
+            "amount": "26000",
+        }
+        result = asyncio.run(BudgetBridge(self.budget, turn, valid).execute(call))
+        self.assertEqual(Outcome.OK, result.outcome)
+        self.assertEqual(26_000, result.data["claimed_amount"])
+
+    def test_three_month_prepayment_projects_one_receipt_and_three_periods(self) -> None:
+        months = (date(2026, 12, 1), date(2027, 1, 1), date(2027, 2, 1))
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "prepayment", True),
+            ReceiptEvidence(60_000, self.payment_date, "space-recipient", payer_label="Resident"),
+        ).payment
+        resident = BudgetTurn(1, "periods", True, claim.id)
+        accountant = BudgetTurn(2, "confirm", payment_id=claim.id)
+        proposed = self.budget.record_allocation(
+            resident,
+            tuple(AllocationLine(Purpose.CONTRIBUTION, 20_000, month) for month in months),
+        ).payment
+        self.assertEqual(0, proposed.cash_amount)
+        self.budget.record_allocation(accountant, proposed.candidate)
+        self.budget.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=60_000,
+            received_on=self.payment_date,
+        )
+
+        report = project_incoming(
+            self.store.snapshot(),
+            counterparties={},
+            period_labels=dict(zip(months, ("22Декабрь", "23Январь", "24Февраль"), strict=True)),
+        )
+        self.assertEqual(60_000, report.net_cash_movement)
+        self.assertEqual(1, len(self.store.snapshot()))
+        self.assertEqual(months, tuple(row.target_month for row in report.factual_rows))
+        self.assertEqual(
+            {(month, Purpose.CONTRIBUTION): 20_000 for month in months},
+            report.period_totals(),
+        )
+        self.assertTrue(all(row.paid_on == self.payment_date for row in report.factual_rows))
+        self.assertTrue(all(row.cells()[1] == "Участник спейса" for row in report.factual_rows))
+
+    def test_guest_donation_uses_telegram_name_instead_of_receipt_name(self) -> None:
+        guest = BudgetTurn(8, "guest", actor_label="Telegram name")
+        claim = self.budget.record_assertion(
+            guest,
+            ReceiptEvidence(8_000, self.payment_date, "space-recipient", payer_label="Guest donor"),
+        ).payment
+        donor_reply = BudgetTurn(8, "donation-purpose", payment_id=claim.id)
+        self.budget.record_allocation(
+            donor_reply, (AllocationLine(Purpose.DONATION, 8_000, comment="Flood cleanup"),)
+        )
+        accountant = BudgetTurn(2, "confirm-guest", payment_id=claim.id)
+        month = date(2026, 12, 1)
+        line = self.budget.read_case(accountant).payment.candidate[0]
+        self.assertIsNone(line.resident_id)
+        self.budget.record_allocation(
+            accountant, (AllocationLine(line.purpose, line.amount, month, comment=line.comment),)
+        )
+        self.budget.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=8_000,
+            received_on=self.payment_date,
+        )
+
+        report = project_incoming(
+            self.store.snapshot(), counterparties={}, period_labels={month: "22Декабрь"}
+        )
+        (row,) = report.factual_rows
+        self.assertEqual("Telegram name", row.cells()[1])
+        self.assertEqual("Flood cleanup", row.comment)
+        self.assertEqual({(month, Purpose.DONATION): 8_000}, report.period_totals())
+        self.assertEqual(8_000, report.net_cash_movement)
+
+    def test_identical_attachment_without_bank_reference_reuses_payment(self) -> None:
+        evidence = ReceiptEvidence(25_000, self.payment_date, "space-recipient")
+        first = self.budget.record_assertion(
+            BudgetTurn(1, "pdf-first", True), evidence, fingerprint="same-bytes"
+        )
+        second = self.budget.record_assertion(
+            BudgetTurn(1, "pdf-again", True), evidence, fingerprint="same-bytes"
+        )
+        distinct = self.budget.record_assertion(
+            BudgetTurn(1, "pdf-other", True), evidence, fingerprint="different-bytes"
+        )
+        self.assertEqual(first.payment.id, second.payment.id)
+        self.assertNotEqual(first.payment.id, distinct.payment.id)
+        self.assertEqual(2, len(SqliteBudgetStore(self.path).snapshot()))
+
+    def test_contribution_resolves_explicit_resident_username_to_stable_id(self) -> None:
+        self.store.observe_telegram_identity(8, "OriginalNick", resident=True)
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "payer", True, actor_label="@payer"),
+            ReceiptEvidence(25_000, self.payment_date, "space-recipient"),
+        )
+        line = AllocationLine(
+            Purpose.CONTRIBUTION, 25_000, date(2026, 12, 1), resident_id="@originalnick"
+        )
+        proposed = self.budget.record_allocation(
+            BudgetTurn(1, "for-resident", True, claim.payment.id), (line,)
+        )
+        self.store.observe_telegram_identity(8, "NewNick", resident=True)
+        self.assertIsNone(self.store.resident_by_username("OriginalNick"))
+        self.assertEqual(8, self.store.resident_by_username("NewNick"))
+        self.assertEqual("@payer", proposed.submitter_label)
+        self.assertEqual("8", proposed.payment.candidate[0].resident_id)
+
+    def test_allocation_replacement_keeps_cash_and_records_predecessor(self) -> None:
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "receipt", True),
+            ReceiptEvidence(25_000, self.payment_date, "space-recipient"),
+        ).payment
+        accountant = BudgetTurn(2, "confirm", payment_id=claim.id)
+        december = date(2026, 12, 1)
+        january = date(2027, 1, 1)
+        self.budget.record_allocation(
+            accountant, (AllocationLine(Purpose.CONTRIBUTION, 25_000, december, "1"),)
+        )
+        self.budget.record_receipt_decision(
+            accountant,
+            ReceiptStatus.CONFIRMED,
+            received_amount=25_000,
+            received_on=self.payment_date,
+        )
+        correction = BudgetTurn(2, "correction", payment_id=claim.id)
+        replacement = (AllocationLine(Purpose.CONTRIBUTION, 25_000, january, "1"),)
+        for _ in range(2):
+            payment = self.budget.record_allocation(
+                correction, replacement, reason="Corrected target month"
+            ).payment
+            self.assertEqual(25_000, payment.cash_amount)
+            self.assertEqual(replacement, payment.factual_lines)
+        with closing(sqlite3.connect(self.path)) as database:
+            rows = database.execute(
+                "SELECT actor_id, source_ref, reason, previous_lines, replacement_lines "
+                "FROM budget_allocation_edit WHERE payment_id = ?",
+                (claim.id,),
+            ).fetchall()
+        ((actor, source, reason, previous, current),) = rows
+        self.assertEqual((2, "correction", "Corrected target month"), (actor, source, reason))
+        self.assertEqual(december.isoformat(), json.loads(previous)[0]["period"])
+        self.assertEqual(january.isoformat(), json.loads(current)[0]["period"])

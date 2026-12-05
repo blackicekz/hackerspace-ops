@@ -1,0 +1,8 @@
+services:
+  bot:
+    environment:
+      HACKERSPACE_CODEX_CREDENTIAL_CACHE: /run/budget-codex/codex.json
+    volumes:
+      - type: bind
+        source: ${HACKERSPACE_CODEX_CREDENTIAL_DIR:?set the external bot credential directory}
+        target: /run/budget-codex

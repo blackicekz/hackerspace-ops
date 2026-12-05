@@ -1,0 +1,133 @@
+# Backend boundary for the first budget slice
+
+The [data model](DATA-MODEL.md) governs business behavior. This contract identifies
+the minimum operations for B12/A09 and the places where subsequent scenarios extend it.
+
+## Actor and case
+
+Trusted ingress supplies a Telegram user ID, chat ID and source message reference.
+Telegram membership evidence comes from the configured resident chat. A successful
+lookup classifies active members as residents and everyone else as nonresidents.
+An unavailable membership lookup cannot grant resident capabilities. Explicit role IDs
+are configured independently and the backend derives their roles from the trusted ID.
+
+The model proposes only business parameters. It cannot choose the effective actor,
+administrator destination, or the target case binding. The agent keeps temporary
+turn context. The backend resolves continuation from trusted source references or
+returns the permitted candidates for an explicit clarification.
+
+| Operation | Input | Observable backend result |
+|---|---|---|
+| Read context | Trusted turn reference | Actor capabilities, relevant tariffs, the referenced case or bounded candidates and unresolved facts |
+| Record assertion | Structured receipt facts, statement and selected case, if any | A new or existing claimed payment with its recorded amount. Cash unchanged |
+| Record allocation | Case and proposed rows with purpose, amount, credited resident if required and target month | Candidate or agreed allocation according to the case, or specific missing facts. The full set validates against the applicable amount. Until confirmation results remain planned |
+| Record receipt decision | Selected receipt, confirmation or nonreceipt, and actual amount/date when confirmed | Decision recorded only for the configured accountant. Changes cash once under the lifecycle. The period report uses only the full agreed set on the confirmed amount |
+| Report inability | Turn or case reference and reason such as unsupported request, forbidden operation or failed execution | Notification to the configured administrator via the transport boundary. An ordinary clarification or wait for the accountant is a normal supported outcome |
+
+The implementation adds the approved refund and status views in the next slices.
+A financial refusal cannot be translated into a successful result by the agent.
+Synthetic integration tests observe the notification destination and actual recorded
+effect. They do not send messages to the operator or operate on a live spreadsheet.
+
+For B12, the resident's answer records a provisional contribution and donation on the
+case. The backend uses the payment month for donations. The accountant agrees the full allocation and
+confirms receipt through separate typed operations. These may occur in one turn.
+An accountant turn can target a case by replying to its backend-bound card. When
+there is no binding, the backend supplies candidates and resolves the actor's explicit
+selection; an amount alone must not silently bind a case.
+
+The resident can propose a split and select the contribution month. The backend
+sets the donation month from the payment date. The accountant agrees the allocation. Only the accountant can record the receipt decision.
+For a terminal inability the backend owns a single notification request for the
+turn. The Telegram adapter delivers it to the configured administrator. Tests
+exercise a resident attempting to confirm a claimed receipt. The backend refuses,
+leaves the payment and cash unchanged, and produces one administrator notification
+with the original source or case reference and the reason. Normal clarification
+and waiting for the accountant produce no notification.
+
+## Batch receipt confirmation
+
+The accountant can confirm multiple receipts in one message. The agent resolves
+the intended set against pending cases. An unqualified “всё подтверждаю” refers
+to the pending set read for that request. When several sets match the description,
+the agent asks which payments are intended.
+
+The backend accepts concrete payment IDs, applies the accountant's decision
+per payment, and reports each result. It uses the recorded amount and date for
+items confirmed as reported. Confirmation affects cash once per receipt.
+Allocation agreement remains a separate operation.
+
+## Ordinary expenses
+
+The accountant can record an actual expense with its payment date, target month,
+amount, article and category. Supplies, purchases and one-off payments also need
+a short explanation. The expense is immediately factual in the backend. The
+journal exporter publishes it as «Расход / Факт» on its next successful cycle.
+The cash movement has a negative sign. Replaying the same source does not create
+another expense.
+
+## Model tool inventory
+
+| Tool | Runtime boundary and effect |
+|---|---|
+| `show_resources` | Returns the static Black Ice directory. |
+| `read_journal` | Reads the Google Sheets balance and recent rows for residents, the accountant or the admin. |
+| `record_claim` | Records a provisional receipt, using attached facts when present. Can link the onward transfer from an intermediary. |
+| `record_cash_claim` | Records actual cash handed to the accountant as a resident's claim. |
+| `record_intermediary_transfer` | Issues a route reference without recording funds received by Black Ice. |
+| `record_allocation` | Proposes a complete split or records the accountant's agreement. |
+| `record_known_receipt` | Records the accountant's report of a received transfer. A repeated attachment can resolve the existing claim. |
+| `select_payment` | Allows the accountant to bind an explicit payment ID to the current turn without changing payment status. |
+| `confirm_receipt` | Records the accountant's confirmation for the bound payment. |
+| `list_pending_receipts` | Lists pending cases for the accountant. |
+| `confirm_receipts` | Records receipt for the selected pending cases, leaving agreement on allocation as a separate operation. |
+| `mark_not_received` | Resolves a pending claim as not received at the accountant's direction. |
+| `record_expense` | Records an actual expense reported by the accountant. |
+| `record_refund` | Records an actual refund and returns its reference. |
+| `set_refund_limit` | Records the accountant's limit for an identified factual contribution line. |
+| `allocate_refund` | Validates and allocates an actual refund against factual contribution lines. |
+
+An attached receipt supplies the bank facts directly. A text-only claim or
+accountant's report requires the applicable facts in the tool arguments.
+Refund tools use the factual contribution positions returned by the backend.
+
+The stats tools are available with the journal access policy. `read_resident_count`
+returns current resident chat member count excluding this bot. `read_monthly_contributions`
+takes `month` as YYYY-MM and reads factual contributions from the complete journal
+by target period. Users with journal access can request `include_names` in private
+and in the resident chat. The `read_journal` tool also accepts `month` as YYYY-MM
+to filter by transaction date. Historical free-text
+names are grouped by normalized spelling, without assuming identity across aliases.
+
+### Journal reports
+
+With `HACKERSPACE_BUDGET_ANALYTICS_ENABLED=1`, `report_journal` is available to
+the same audiences as the journal. Pass `start` and exclusive `end` as ISO
+dates, and choose `paid_on` or `target_month`. Target-month boundaries must
+be the first day of a month. The default status is `Факт`. Reports accept a
+purpose and a grouping of `total`, `month`, `purpose`, `expense_article` or `resident`.
+For `resident`, supply up to 20 explicit Telegram handles in `residents`.
+This grouping matches handles case-insensitively and totals contribution rows
+by the resident credited in the journal, including contribution reversals. Set `purpose=Донат` with explicit handles to total
+donations for the same period separately. Named comparisons accept `Взнос`, `Донат`,
+`Спонсор` and `D&D`. Use `purposes` instead of `purpose` for combined
+totals and the `by_resident_purpose` breakdown. Date axis, range and status apply to
+every category.
+The result includes a zero group for each requested handle without matching rows.
+Use `target_month` to report credit for the month it applies to.
+Expense-article grouping uses expense rows and groups unrecognized article
+labels under their journal purpose.
+
+The result contains totals, group breakdowns, transaction counts and any
+rows with unmapped target periods. Monetary values are returned in integer
+tiyn and as formatted KZT strings. Optional `chart_measure` accepts
+`income_expense`, `income`, `expense`, `net` or `count`. Telegram can attach
+one chart per reply. The report tool checks a common limit of 370 groups before
+rendering. An oversized chart returns complete totals and allows a revised
+request in the same turn. The group list sent to the model is a preview of up
+to 24 groups. The chart uses the complete selected series. The chart pipeline sends no rows or PNG bytes to the model.
+
+For a contribution leaderboard, pass `group=resident` without `residents`.
+The default is three leaders. Set `top=5` for five. Only rows with Telegram
+handles are eligible. The ranking includes positive net credited contributions
+after reversals, in descending order. Equal amounts are ordered by Telegram handle.

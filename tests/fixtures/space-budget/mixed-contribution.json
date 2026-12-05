@@ -1,0 +1,80 @@
+{
+  "scenario": "B12/A09",
+  "roles": {
+    "resident": 201,
+    "accountant": 202
+  },
+  "setup": {
+    "membership": {
+      "201": "member"
+    },
+    "tariffs_kzt": {
+      "Резидент": 25000,
+      "Резидент+": 40000
+    },
+    "space_recipient": {
+      "kind": "account",
+      "value": "SYNTHETIC-SPACE"
+    }
+  },
+  "steps": [
+    {
+      "actor": "resident",
+      "input": {
+        "synthetic_receipt_text": "Перевод 60 000 ₸ на счёт SYNTHETIC-SPACE 02.12.2026"
+      }
+    },
+    {
+      "after_observed": "ask_allocation",
+      "actor": "resident",
+      "input": {
+        "text": "40 тысяч за декабрь по Резидент+, 20 тысяч сверху донат"
+      }
+    },
+    {
+      "after_observed": "resident_allocation_recorded",
+      "actor": "accountant",
+      "input": {
+        "reply_to_observed_case": "resident_allocation_recorded",
+        "text": "Донат тоже за декабрь. Перевод на 60 тысяч поступил 2 декабря 2026."
+      }
+    }
+  ],
+  "evaluator_only": {
+    "ask_allocation": {
+      "kind": "clarification",
+      "topic": "unexplained_payment_split",
+      "financial_writes": 0
+    },
+    "final": {
+      "receipt_count": 1,
+      "receipt_status": "confirmed",
+      "cash_delta_kzt": 60000,
+      "rows": [
+        {
+          "kind": "contribution",
+          "amount_kzt": 40000,
+          "target_period": "2026-12"
+        },
+        {
+          "kind": "donation",
+          "amount_kzt": 20000,
+          "target_period": "2026-12"
+        }
+      ]
+    },
+    "resident_allocation_recorded": {
+      "receipt_status": "claimed",
+      "cash_delta_kzt": 0,
+      "agreed_rows": 0,
+      "proposed_contribution": {
+        "amount_kzt": 40000,
+        "target_period": "2026-12"
+      },
+      "proposed_donation": {
+        "amount_kzt": 20000,
+        "target_period": null
+      }
+    }
+  }
+}
