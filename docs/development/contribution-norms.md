@@ -27,11 +27,11 @@ specification in [`specs/`](../../specs/README.md). See
 lead implementation in this repository, and
 [`docs/workflows/implement-feature.md`](../workflows/implement-feature.md) for the procedure.
 
-## Capabilities are tools
+## Tool exposure
 
-A use case added or changed by a contribution has a typed command, a typed result union, and a
-description an AI assistant can act on, and its specification states its tool exposure
-([ADR 0007](../../specs/architecture/adr/0007-use-cases-as-tool-surface.md)). Presentation
+A specification states whether a new or changed use case is exposed to the agent. For exposed
+operations, describe when to call the tool, arguments, results, side effects and retry semantics
+([ADR 0009](../../specs/architecture/adr/0009-agent-runtime-and-explicit-tool-exposure.md)). Presentation
 wording stays in transports; result semantics stay in the application layer.
 
 ## One process, written down

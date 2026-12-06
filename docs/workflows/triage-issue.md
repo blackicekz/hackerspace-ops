@@ -34,9 +34,9 @@ labels are defined in [`issue-lifecycle.md`](../development/issue-lifecycle.md).
 4. **Make the acceptance criteria testable.** Each criterion must be checkable by an acceptance
    test without reading the implementation. If that is not possible from what the reporter wrote,
    ask a specific question on the Issue and apply `needs-info`.
-5. **Decide the tool exposure.** If the Issue adds or changes a capability, note the tool name,
-   when a caller should invoke it, side effects, idempotency, and result variants
-   ([ADR 0007](../../specs/architecture/adr/0007-use-cases-as-tool-surface.md)). If the request
+5. **Decide the tool exposure.** If the Issue adds or changes a capability, state its tool exposure.
+   For an exposed operation, note the tool name, use, side effects, retry semantics and results
+   ([ADR 0009](../../specs/architecture/adr/0009-agent-runtime-and-explicit-tool-exposure.md)). If the request
    is only about how a result is worded in Telegram, it is a presentation change in the adapter,
    not a new capability.
 6. **Check for architectural impact.** If the change needs a new port, a new transport, a new

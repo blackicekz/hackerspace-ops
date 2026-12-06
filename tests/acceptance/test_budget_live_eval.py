@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from hackerspace_agent.adapters.budget_codex import CodexBudget
 from hackerspace_agent.adapters.codex_oauth import CodexOAuth
-from hackerspace_agent.budget_loop import BudgetLoop, Request
+from hackerspace_agent.budget_loop import BudgetLoop, ChatMessage, Request
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS, BudgetBridge
 from hackerspace_agent.infrastructure.budget_runtime import UuidIdentifierGenerator
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
@@ -114,3 +114,62 @@ class BudgetLiveEval(unittest.IsolatedAsyncioTestCase):
                 ],
             )
             self.assertEqual((), store.notifications())
+
+    async def test_accountant_expenses_and_forwarded_dnd(self) -> None:
+        model = os.getenv("HACKERSPACE_BUDGET_MODEL") or "gpt-6-luna"
+        oauth = CodexOAuth(
+            Path(os.environ["HACKERSPACE_CODEX_CREDENTIAL_CACHE"]),
+            os.environ["HACKERSPACE_CODEX_ACCOUNT_ID"],
+        )
+        fixture = json.loads(
+            (_FIXTURE.parent / "accountant-expense-and-dnd.json").read_text(encoding="utf-8")
+        )
+        today = date.fromisoformat(fixture["date"])
+        loop = BudgetLoop(CodexBudget(model, oauth.respond), BUDGET_TOOLS)
+        for family in ("expense", "dnd"):
+            for example in fixture[family]:
+                with self.subTest(example=example["id"]), TemporaryDirectory() as directory:
+                    store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+                    budget = Budget(
+                        store,
+                        UuidIdentifierGenerator(),
+                        store,
+                        BudgetRoles(202, 203, 204),
+                        frozenset({"space"}),
+                    )
+                    receipt = example.get("receipt")
+                    turn = BudgetTurn(202, example["id"], local_date=today)
+                    history = tuple(
+                        ChatMessage(role, text) for role, text in example.get("history", [])
+                    )
+                    result = await loop.run(
+                        Request(example["text"], receipt, history),
+                        BudgetBridge(budget, turn, attachment=receipt),
+                    )
+                    self.assertIsNone(result.inability)
+                    self.assertEqual((), store.snapshot())
+                    if example.get("expect_no_write"):
+                        self.assertEqual((), store.expense_snapshot())
+                        self.assertFalse(result.exchanges)
+                    elif family == "expense":
+                        (expense,) = store.expense_snapshot()
+                        self.assertEqual(example["expected_amount"], expense.amount)
+                        self.assertEqual(example["expected_date"], expense.paid_on.isoformat())
+                        self.assertEqual(
+                            example["expected_month"], expense.target_month.isoformat()
+                        )
+                        self.assertEqual(example["expected_article"], expense.article)
+                    else:
+                        self.assertEqual((), store.expense_snapshot())
+                        self.assertFalse(result.exchanges)
+                        self.assertIn("?", result.reply)
+                        normalized = re.sub(r"\s+", "", result.reply.casefold())
+                        for handle in example["expected_handles"]:
+                            self.assertIn(handle, normalized)
+                        for amount in example["expected_amounts"]:
+                            self.assertIn(str(amount), normalized)
+                        if example["id"] == "named-player-with-guests":
+                            self.assertRegex(result.reply.casefold(), r"за всех|общая|на всех")
+                            self.assertRegex(
+                                result.reply.casefold(), r"за каждого|с каждого|человека"
+                            )

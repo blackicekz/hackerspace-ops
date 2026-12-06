@@ -82,7 +82,7 @@ another expense.
 | `list_pending_receipts` | Lists pending cases for the accountant. |
 | `confirm_receipts` | Records receipt for the selected pending cases, leaving agreement on allocation as a separate operation. |
 | `mark_not_received` | Resolves a pending claim as not received at the accountant's direction. |
-| `record_expense` | Records an actual expense reported by the accountant. |
+| `record_expense` | Records an actual expense reported by the accountant. Amount and date may come from the current KZT receipt. If omitted, the target month is the month of payment. |
 | `record_refund` | Records an actual refund and returns its reference. |
 | `set_refund_limit` | Records the accountant's limit for an identified factual contribution line. |
 | `allocate_refund` | Validates and allocates an actual refund against factual contribution lines. |

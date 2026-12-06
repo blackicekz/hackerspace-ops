@@ -1,6 +1,6 @@
 # ADR 0007: Application use cases are the tool surface; an AI assistant is a caller
 
-Status: accepted
+Status: superseded by [ADR 0009](0009-agent-runtime-and-explicit-tool-exposure.md).
 
 ## Decision
 

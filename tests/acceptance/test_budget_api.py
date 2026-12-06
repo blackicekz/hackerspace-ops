@@ -47,6 +47,37 @@ class BudgetApiTest(unittest.TestCase):
         )
         self.payment_date = date(2026, 12, 2)
 
+    def test_expense_uses_receipt_date_amount_and_default_target_month(self) -> None:
+        attachment: dict[str, Json] = {
+            "recipient": "supplier",
+            "date": "2026-12-01",
+            "amount": "2700",
+            "currency": "KZT",
+        }
+        data: dict[str, Json] = {
+            "article": "Хознужды",
+            "purpose": "Регулярные платежи",
+            "comment": "Туалетная бумага",
+        }
+        for actor, target in ((1, None), (2, None), (2, "2026-11-01")):
+            turn = BudgetTurn(actor, str((actor, target)), local_date=self.payment_date)
+            args = {**data, **({"target_month": target} if target else {})}
+            result = asyncio.run(
+                BudgetBridge(self.budget, turn, attachment).execute(
+                    Call("record_expense", args, "expense")
+                )
+            )
+            self.assertEqual(Outcome.OK if actor == 2 else Outcome.FORBIDDEN, result.outcome)
+        expenses = self.store.expense_snapshot()
+        self.assertCountEqual(
+            [(2700, "2026-12-01", "2026-12-01"), (2700, "2026-12-01", "2026-11-01")],
+            [
+                (row.amount, row.paid_on.isoformat(), row.target_month.isoformat())
+                for row in expenses
+            ],
+        )
+        self.assertEqual((), self.store.snapshot())
+
     def test_resident_proposes_split_and_only_accountant_confirms(self) -> None:
         claim = self.budget.record_assertion(
             BudgetTurn(1, "receipt", is_resident=True, actor_label="@resident"),
