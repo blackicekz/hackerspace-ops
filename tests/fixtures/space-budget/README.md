@@ -32,3 +32,7 @@ synthetic fixture reaches the provider.
 ```sh
 HACKERSPACE_RUN_BUDGET_LIVE_EVAL=1 python -m unittest tests.acceptance.test_budget_live_eval -v
 ```
+
+`accountant-expense-and-dnd.json` contains anonymized expense and forwarded D&D examples for
+the opt-in Codex evaluation. The checks distinguish a recorded expense from a D&D clarification
+with no write. No real receipts or Telegram identities are included.

@@ -6,15 +6,12 @@ site, producing Instagram reels, managing calendar events, and posting upcoming 
 Events may originate in the hackerspace Telegram chat or from direct instructions by authorized
 residents.
 
-Every capability is deterministic code inside the bot, and each one has two kinds of callers:
-residents, through human transports such as Telegram commands, and an AI assistant, which calls the
-same capabilities as tools on a resident's behalf. The assistant helps with day-to-day operations;
-it is a caller of the bot, not its core, and the bot works without it. See
-[ADR 0007](specs/architecture/adr/0007-use-cases-as-tool-surface.md).
+The Telegram bot hosts a conversational agent for space-budget workflows. The agent interprets
+messages and presents results. The backend applies business rules and authorization and calculates
+financial reports. Commands and accountant buttons also handle specific operations. The event
+ingestion slice uses a structured command and an application persistence port.
 
-The first intentionally small vertical slice accepts an already-authenticated event instruction,
-validates it in the domain, and stores it through an application port. It does **not** connect to an
-external service yet.
+See [ADR 0009](specs/architecture/adr/0009-agent-runtime-and-explicit-tool-exposure.md) for runtime and tool boundaries.
 
 ## Requesting features and reporting bugs
 

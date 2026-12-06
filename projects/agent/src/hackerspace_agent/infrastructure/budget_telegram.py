@@ -345,9 +345,7 @@ class TelegramBudget:
             self._store.chat_history(message.chat_id, before=message.message_id)
         )
         text = message.text or message.caption or ""
-        self._store.record_chat_message(
-            message.chat_id, message.message_id, "user", text or "[Вложение]"
-        )
+        original_text = text or "[Вложение]"
         if history and history[-1].role == "user":
             text = f"{history[-1].text}\n{text}" if text else history[-1].text
             history = history[:-1]
@@ -375,6 +373,24 @@ class TelegramBudget:
             except TelegramError as error:
                 trace("telegram.receipt_download_error", level=logging.WARNING, error=error)
                 receipt, fingerprint, receipt_media = {"status": "unavailable"}, None, None
+            if sender.id == self._accountant_id and receipt is not None:
+                amount, paid_on = receipt.get("amount"), receipt.get("date")
+                if (
+                    receipt.get("currency") == "KZT"
+                    and isinstance(amount, str)
+                    and amount.isascii()
+                    and amount.isdecimal()
+                    and isinstance(paid_on, str)
+                ):
+                    try:
+                        receipt_date = datetime.fromisoformat(paid_on).date()
+                    except ValueError:
+                        pass
+                    else:
+                        original_text += f"\n[Из чека: {amount} ₸, дата {receipt_date.isoformat()}]"
+            self._store.record_chat_message(
+                message.chat_id, message.message_id, "user", original_text
+            )
             analytics = self._analytics.new_turn() if self._analytics else None
             bridge = BudgetBridge(
                 self._budget,

@@ -7,8 +7,8 @@ implementation. Architecture decisions with long-lived consequences belong in
 
 Every feature specification should state its purpose, terminology, inputs, behavior, invariants,
 concrete acceptance criteria, relevant failures, and — for any feature that adds or changes a use
-case — its **tool exposure**: the tool name, when a caller (human transport or AI assistant)
-should invoke it, its side effects, whether it is idempotent, and every result variant. Tests
+case — whether it is exposed to the agent. For exposed tools, state the name, when to invoke it,
+the arguments, side effects, retry semantics and result variants. Tests
 should cite or clearly correspond to the acceptance criteria. A behavior change is incomplete
 until its specification and tests agree.
 
@@ -32,16 +32,13 @@ Terms below are used with exactly these meanings across `specs/`, `docs/`, and c
 - **Bot** (Hackerspace Ops): this system — deterministic capabilities implemented as application
   use cases, reachable through transports.
 - **Capability / use case**: one operation the bot performs, defined by a typed command and a
-  typed result union in `src/application`. Every capability is also a tool.
+  typed result in the application layer. Features choose which operations to expose to the agent.
 - **Tool**: a capability as seen by a caller through a transport: a name, a description, a command
-  schema, and result variants. The capability catalogue lists them.
+  schema, and result variants. The runtime wires tools for each supported context.
 - **Transport**: an adapter that authenticates external input, translates it into provider-neutral
   application values, invokes a use case, and presents its result. Telegram commands and the
   assistant tool interface are both transports.
-- **Assistant** (AI assistant): an LLM-based agent that helps residents with hackerspace
-  operations by calling the bot's tools on their behalf. It is a caller of the bot, not part of
-  it ([ADR 0007](architecture/adr/0007-use-cases-as-tool-surface.md)).
-- **Coding agent**: an AI agent that develops this repository — writes specifications, tests, and
-  code under the same process as a human contributor
-  ([`docs/development/`](../docs/development/README.md)). Unrelated to the assistant above.
+- **Assistant** (AI assistant): the model-driven conversation loop hosted by the bot. It calls
+  exposed backend operations through bound tool adapters and presents their results
+  ([ADR 0009](architecture/adr/0009-agent-runtime-and-explicit-tool-exposure.md)).
 - **Contributor**: a human developer or a coding agent making a change to this repository.

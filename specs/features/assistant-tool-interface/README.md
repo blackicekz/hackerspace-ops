@@ -1,10 +1,10 @@
 # Assistant tool interface
 
-Current status: under implementation. The target is a separate agent package that invokes typed
-backend capabilities on behalf of an authenticated resident. The backend independently applies the
-same authorization to structured commands and agent calls. The proposed lifecycle, event fields,
-Google Sheets integration, idempotency limitations, deployment and tests are defined in
-[the target design](../../../docs/plans/monorepo-target-design.md) and
+The budget runtime exposes tools through private-chat and resident-group adapters under
+[ADR 0009](../../architecture/adr/0009-agent-runtime-and-explicit-tool-exposure.md). They bind calls to the Telegram actor.
+See [the budget backend contract](../space-budget/BACKEND-API.md) for supported operations.
+Agent-driven event creation remains a proposal in the
+[target design](../../../docs/plans/monorepo-target-design.md) and
 [implementation plan](../../../docs/plans/monorepo-implementation-plan.md).
 
 The user authorized runtime storage of Telegram identifiers and message text needed for

@@ -10,7 +10,7 @@ A change is complete only when all of the following hold:
    behaviour.
 2. Acceptance criteria are explicit and testable, and a use case that was added or changed has
    its tool exposure stated in the specification
-   ([ADR 0007](../../specs/architecture/adr/0007-use-cases-as-tool-surface.md)).
+   ([ADR 0009](../../specs/architecture/adr/0009-agent-runtime-and-explicit-tool-exposure.md)).
 3. Acceptance tests cover the changed observable behaviour.
 4. The implementation satisfies those tests.
 5. [Clean Architecture dependency rules](../../specs/architecture/boundaries.md) remain satisfied.

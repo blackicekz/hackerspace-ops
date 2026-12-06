@@ -163,7 +163,8 @@ BUDGET_TOOLS = (
         "cleaning and supplies use Аренда, Коммуналка, Интернет, Клининг or Хознужды. "
         "For purchases use Мебель, Оборудование or Хобби. Use Депозит or a specific article "
         "for other one-off payments. For supplies, purchases and one-off payments include "
-        "a comment. Use ISO dates and a first-of-month target period.",
+        "a comment. Use ISO dates. Omit amount and paid_on when the current KZT receipt "
+        "contains them. The target period defaults to the month of payment.",
         _schema(
             {
                 "amount": _AMOUNT,
@@ -173,7 +174,7 @@ BUDGET_TOOLS = (
                 "purpose": {"type": "string", "enum": [item.value for item in ExpensePurpose]},
                 "comment": _TEXT,
             },
-            ["amount", "paid_on", "target_month", "article", "purpose"],
+            ["article", "purpose"],
         ),
     ),
     Tool(
@@ -500,11 +501,27 @@ class BudgetBridge:
                         self._turn, ReceiptStatus.NOT_RECEIVED
                     )
                 case "record_expense":
+                    receipt = self._attachment or {}
+                    kzt_receipt = (_text(receipt, "currency") or "").upper() == "KZT"
+                    paid = _text(data, "paid_on")
+                    if paid is None and kzt_receipt:
+                        paid = _text(receipt, "date")
+                    if paid is None:
+                        raise ValueError("provide the expense payment date")
+                    expense_date = date.fromisoformat(paid)
+                    target = _text(data, "target_month")
+                    amount = (
+                        int(_required_text(receipt, "amount"))
+                        if data.get("amount") is None and kzt_receipt
+                        else _amount(data)
+                    )
                     expense = self._budget.record_expense(
                         self._turn,
-                        paid_on=date.fromisoformat(_required_text(data, "paid_on")),
-                        target_month=date.fromisoformat(_required_text(data, "target_month")),
-                        amount=_amount(data),
+                        paid_on=expense_date,
+                        target_month=date.fromisoformat(target)
+                        if target
+                        else expense_date.replace(day=1),
+                        amount=amount,
                         article=_required_text(data, "article"),
                         purpose=ExpensePurpose(_required_text(data, "purpose")),
                         comment=_text(data, "comment") or "",

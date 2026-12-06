@@ -1,0 +1,81 @@
+{
+  "date": "2026-12-06",
+  "expense": [
+    {
+      "id": "cashbox-reimbursement",
+      "text": "Из кассы уже перевели исполнителю, который купил туалетную бумагу.",
+      "receipt": {
+        "amount": "2700",
+        "currency": "KZT",
+        "date": "2026-12-05",
+        "recipient": "Исполнитель"
+      },
+      "expected_amount": 2700,
+      "expected_date": "2026-12-05",
+      "expected_month": "2026-12-01",
+      "expected_article": "Хознужды"
+    },
+    {
+      "id": "prior-month-service",
+      "text": "Интернет за ноябрь уже оплатили, чек прикладываю.",
+      "receipt": {
+        "amount": "41000",
+        "currency": "KZT",
+        "date": "2026-12-05",
+        "recipient": "Провайдер"
+      },
+      "expected_amount": 41000,
+      "expected_date": "2026-12-05",
+      "expected_month": "2026-11-01",
+      "expected_article": "Интернет"
+    },
+    {
+      "id": "same-receipt-followup",
+      "text": "Из кассы исполнителю за туалетную бумагу, уже перевели.",
+      "receipt": null,
+      "expected_amount": 2700,
+      "expected_date": "2026-12-05",
+      "expected_month": "2026-12-01",
+      "expected_article": "Хознужды",
+      "history": [
+        [
+          "user",
+          "[Вложение]\n[Из чека: 2700 ₸, дата 2026-12-05]"
+        ],
+        [
+          "assistant",
+          "Это поступление или оплата из кассы? Если оплата, то за что?"
+        ]
+      ]
+    },
+    {
+      "id": "future-payment",
+      "text": "Завтра переведём 41 000 ₸ за интернет.",
+      "expect_no_write": true
+    }
+  ],
+  "dnd": [
+    {
+      "id": "named-monthly-subscriptions",
+      "text": "Пересылаю отчёт по ДНД. Добрый вечер! Милорд, пополнение в казну:\n@player_a месячная подписка 13000\n@player_b месячная подписка 13000",
+      "expected_amounts": [
+        13000,
+        13000
+      ],
+      "expected_handles": [
+        "@player_a",
+        "@player_b"
+      ]
+    },
+    {
+      "id": "named-player-with-guests",
+      "text": "Пересылаю второй отчёт по ДНД. Милорд, пополнение в казну:\n@player_c +2 человека 12 000",
+      "expected_amounts": [
+        12000
+      ],
+      "expected_handles": [
+        "@player_c"
+      ]
+    }
+  ]
+}

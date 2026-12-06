@@ -42,7 +42,7 @@ For a feature with new behavior or cross-component contracts, use the
    not specifications. Update or add a specification when observable behaviour, acceptance
    criteria, or a capability changes. For an internal-only or documentation-only change, do not
    manufacture a specification. A changed or new use case must also state its tool exposure as
-   required by ADR 0007. Do not require `spec.md` mechanically when the repository does not use it.
+   required by ADR 0009. Do not require `spec.md` mechanically when the repository does not use it.
 
 5. **Update tests and implementation.** When behaviour changes, make acceptance criteria explicit
    and testable, update acceptance tests, and implement the smallest coherent change. Keep
