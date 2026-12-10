@@ -15,7 +15,7 @@ env:
 
 jobs:
   deploy:
-    runs-on: self-hosted
+    runs-on: [self-hosted, linux]
     steps:
       - name: Sync code into deploy directory
         run: |
@@ -26,14 +26,44 @@ jobs:
           git -C "$DEPLOY_DIR" fetch --prune origin
           git -C "$DEPLOY_DIR" checkout --force --detach "$GITHUB_SHA"
           git -C "$DEPLOY_DIR" clean -ffd
+          git -C "$DEPLOY_DIR" rev-parse --verify HEAD
 
       - name: Provide operator-managed .env
         run: install -m 600 /opt/github-actions-runner/secrets/hackerspace-ops.env "$DEPLOY_DIR/.env"
 
       - name: Build bot image
         working-directory: ${{ env.DEPLOY_DIR }}
-        run: docker compose build bot
+        run: |
+          docker compose -f compose.yaml -f compose.budget.yaml -f compose.sheets.yaml config --quiet
+          docker compose -f compose.yaml -f compose.budget.yaml -f compose.sheets.yaml build bot budget-exporter
 
-      - name: Deploy bot
+      - name: Verify mounted budget configuration and existing journal
         working-directory: ${{ env.DEPLOY_DIR }}
-        run: docker compose up -d bot
+        run: |
+          docker compose -f compose.yaml -f compose.budget.yaml -f compose.sheets.yaml \
+            run --rm --no-deps -T --entrypoint python bot - <<'PY'
+          import sqlite3
+          from pathlib import Path
+
+          from hackerspace_agent.infrastructure.config import load_budget_config
+
+          config = load_budget_config()
+          if config is None:
+              raise SystemExit("Budget mode must be enabled on the deployment host.")
+          for name, path in (
+              ("Codex credentials", config.oauth_cache),
+              ("Sheets credentials", config.sheets_service_account_file),
+              ("Budget catalogue", config.journal_catalog_file),
+              ("Budget database", config.sqlite_path),
+          ):
+              if not path or not Path(path).is_file() or Path(path).stat().st_size == 0:
+                  raise SystemExit(f"{name} is missing or empty.")
+          with sqlite3.connect(Path(config.sqlite_path).as_uri() + "?mode=ro", uri=True) as db:
+              db.execute("SELECT COUNT(*) FROM budget_case").fetchone()
+          PY
+
+      - name: Deploy bot and exporter
+        working-directory: ${{ env.DEPLOY_DIR }}
+        run: |
+          docker compose -f compose.yaml -f compose.budget.yaml -f compose.sheets.yaml up -d --wait bot budget-exporter
+          docker compose -f compose.yaml -f compose.budget.yaml -f compose.sheets.yaml ps
