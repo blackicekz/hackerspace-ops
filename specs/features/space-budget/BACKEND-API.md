@@ -82,6 +82,7 @@ another expense.
 | `list_pending_receipts` | Lists pending cases for the accountant. |
 | `confirm_receipts` | Records receipt for the selected pending cases, leaving agreement on allocation as a separate operation. |
 | `mark_not_received` | Resolves a pending claim as not received at the accountant's direction. |
+| `record_dnd_collection` | Accountant only. Saves one complete D&D report as factual income rows, with the master in the comment for funds held by the master. An identical replay of the same source returns the saved batch. Does not settle funds held by the master. |
 | `record_expense` | Records an actual expense reported by the accountant. Amount and date may come from the current KZT receipt. If omitted, the target month is the month of payment. |
 | `record_refund` | Records an actual refund and returns its reference. |
 | `set_refund_limit` | Records the accountant's limit for an identified factual contribution line. |
@@ -131,3 +132,19 @@ For a contribution leaderboard, pass `group=resident` without `residents`.
 The default is three leaders. Set `top=5` for five. Only rows with Telegram
 handles are eligible. The ranking includes positive net credited contributions
 after reversals, in descending order. Equal amounts are ordered by Telegram handle.
+
+
+### Credit for residents without a private bot session
+
+The Telegram adapter indexes sender identity metadata from the configured residents' chat
+and applies membership updates. Accepting the model-provider notice is required for personal
+conversation, not for accountant attribution. In the accountant’s private chat, the adapter
+automatically checks membership for a visible author of a forwarded message or a linked user
+mention, including when the accountant replies to a forward. A bare unseen username does
+not carry the numerical identity needed for a membership lookup.
+
+On the first private message, the bot checks current membership using the sender's Telegram
+ID. A verified member gets an automatic exemption, an informational reply naming the model
+provider, and processing of the original request. Explicit acceptance and automatic access
+are stored separately. Nonmembers and users whose membership could not be verified follow
+the explicit notice flow. Chat membership updates alone do not enable access.

@@ -47,6 +47,51 @@ class BudgetApiTest(unittest.TestCase):
         )
         self.payment_date = date(2026, 12, 2)
 
+    def test_accountant_records_dnd_batch_and_projects_master_held_turnover(self) -> None:
+        args: dict[str, Json] = {
+            "paid_on": "2026-12-01",
+            "target_month": "2026-12-01",
+            "cash_location": "game_master",
+            "master": "@test_master",
+            "lines": [{"player": "@test_player", "amount": 12000}],
+        }
+        call = Call("record_dnd_collection", args, "dnd")
+        accountant = BudgetTurn(2, "dnd-report", local_date=self.payment_date)
+        guest = BudgetTurn(1, "guest-dnd", local_date=self.payment_date)
+        self.assertEqual(
+            Outcome.FORBIDDEN, asyncio.run(BudgetBridge(self.budget, guest).execute(call)).outcome
+        )
+        for _ in range(2):
+            result = asyncio.run(BudgetBridge(self.budget, accountant).execute(call))
+            self.assertEqual(Outcome.OK, result.outcome)
+            self.assertEqual(12000, result.data["turnover_kzt"])
+
+        reopened = SqliteBudgetStore(self.path)
+        month = date(2026, 12, 1)
+        report = project_incoming(
+            reopened.snapshot(),
+            counterparties={},
+            period_labels={month: "22Декабрь"},
+            dnd_collections=reopened.dnd_snapshot(),
+        )
+        self.assertEqual((), reopened.snapshot())
+        self.assertEqual(0, report.net_cash_movement)
+        (row,) = report.factual_rows
+        self.assertEqual(
+            (
+                "01.12.2026",
+                "@test_player",
+                "Приход",
+                12000,
+                12000,
+                "22Декабрь",
+                "D&D",
+                "Факт",
+                "@test_master",
+            ),
+            row.cells(),
+        )
+
     def test_expense_uses_receipt_date_amount_and_default_target_month(self) -> None:
         attachment: dict[str, Json] = {
             "recipient": "supplier",

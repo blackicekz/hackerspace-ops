@@ -4,6 +4,7 @@ from datetime import date
 from typing import Literal
 
 from hackerspace_backend.application.budget import BudgetCase
+from hackerspace_backend.domain.budget_dnd import DndCollection
 from hackerspace_backend.domain.budget_expense import Expense, ExpensePurpose
 from hackerspace_backend.domain.budget_payment import Purpose, ReceiptStatus
 from hackerspace_backend.domain.budget_refund import AllocatedRefund, ContributionSource
@@ -64,24 +65,57 @@ class ExpenseJournalRow:
 
 
 @dataclass(frozen=True)
+class DndJournalRow:
+    case_id: str
+    position: int
+    paid_on: date
+    player: str
+    amount: int
+    target_month: date
+    period_label: str
+    comment: str
+    purpose: Literal["D&D"] = "D&D"
+    status: Literal["Факт"] = "Факт"
+
+    def cells(self) -> tuple[str | int, ...]:
+        return (
+            self.paid_on.strftime("%d.%m.%Y"),
+            self.player,
+            "Приход",
+            self.amount,
+            self.amount,
+            self.period_label,
+            self.purpose,
+            self.status,
+            self.comment,
+        )
+
+
+@dataclass(frozen=True)
 class IncomingReport:
     claimed_amount: int
     confirmed_amount: int
     confirmed_unallocated: int
     planned_rows: tuple[IncomingJournalRow, ...]
-    factual_rows: tuple[IncomingJournalRow | ExpenseJournalRow, ...]
+    factual_rows: tuple[IncomingJournalRow | ExpenseJournalRow | DndJournalRow, ...]
     refunded_amount: int
     rejected_cases: frozenset[str] = frozenset()
     expense_amount: int = 0
+    direct_dnd_amount: int = 0
 
     @property
     def net_cash_movement(self) -> int:
-        return self.confirmed_amount - self.refunded_amount - self.expense_amount
+        return (
+            self.confirmed_amount
+            + self.direct_dnd_amount
+            - self.refunded_amount
+            - self.expense_amount
+        )
 
     def period_totals(self) -> dict[tuple[date, Purpose], int]:
         totals: dict[tuple[date, Purpose], int] = {}
         for row in self.factual_rows:
-            if isinstance(row, ExpenseJournalRow):
+            if not isinstance(row, IncomingJournalRow):
                 continue
             key = row.target_month, row.purpose
             totals[key] = totals.get(key, 0) + row.amount
@@ -97,6 +131,7 @@ def project_incoming(
     refunds: Iterable[AllocatedRefund] = (),
     include_plan: bool = True,
     expenses: Iterable[Expense] = (),
+    dnd_collections: Iterable[DndCollection] = (),
 ) -> IncomingReport:
     """Build the incoming view from one consistent snapshot of budget cases."""
     planned_rows = []
@@ -195,13 +230,29 @@ def project_incoming(
         )
         for item in expenses
     )
+    collections = tuple(dnd_collections)
+    dnd_rows = tuple(
+        DndJournalRow(
+            collection.id,
+            position,
+            collection.paid_on,
+            entry.player,
+            entry.amount,
+            collection.target_month,
+            period_labels[collection.target_month],
+            collection.master or "",
+        )
+        for collection in collections
+        for position, entry in enumerate(collection.entries)
+    )
     return IncomingReport(
         claimed_amount,
         confirmed_amount,
         confirmed_unallocated,
         tuple(planned_rows),
-        (*factual_rows, *expense_rows),
+        (*factual_rows, *expense_rows, *dnd_rows),
         refunded_amount,
         frozenset(rejected_cases),
         sum(row.amount for row in expense_rows),
+        sum(row.amount for row in dnd_rows if not row.comment),
     )

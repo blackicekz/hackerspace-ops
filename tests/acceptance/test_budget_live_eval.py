@@ -148,6 +148,19 @@ class BudgetLiveEval(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertIsNone(result.inability)
                     self.assertEqual((), store.snapshot())
+                    expected = example.get("expected_collection")
+                    if expected:
+                        (collection,) = store.dnd_snapshot()
+                        self.assertEqual(expected["master"], collection.master)
+                        self.assertEqual(expected["date"], collection.paid_on.isoformat())
+                        self.assertEqual(expected["month"], collection.target_month.isoformat())
+                        self.assertEqual(
+                            expected["entries"],
+                            [[entry.player, entry.amount] for entry in collection.entries],
+                        )
+                        self.assertEqual((), store.expense_snapshot())
+                        continue
+                    self.assertEqual((), store.dnd_snapshot())
                     if example.get("expect_no_write"):
                         self.assertEqual((), store.expense_snapshot())
                         self.assertFalse(result.exchanges)

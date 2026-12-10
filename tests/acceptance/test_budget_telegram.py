@@ -23,7 +23,7 @@ from hackerspace_backend.application.budget_journal import (
 )
 from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose
 from PIL import Image
-from telegram import Bot, Message, Update
+from telegram import Bot, Message, MessageOriginUser, Update, User
 from telegram.constants import ChatAction
 from telegram.error import TelegramError
 
@@ -214,6 +214,104 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((), store.chat_history(-100123, before=1000))
             bot.get_file.assert_not_called()
 
+    async def test_first_private_message_automatically_enables_verified_residents(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            roles = BudgetRoles(202, 203, 204)
+            budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
+            model = ScriptedModel(Reply("Привет!"), Reply("Снова привет!"))
+            runtime = TelegramBudget(
+                budget,
+                store,
+                BudgetLoop(model, BUDGET_TOOLS),
+                TestReceiptReader(),
+                -100123,
+                roles.accountant_id,
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            first = private_update(40, "Привет", actor=205)
+            await runtime.handle(first, bot)
+            self.assertIn(
+                "включён автоматически", first.message.reply_text.await_args_list[0].args[0]
+            )
+            second = private_update(42, "Я снова здесь", actor=205)
+            await runtime.handle(second, bot)
+            second.message.reply_text.assert_awaited_once()
+            bot.get_chat_member.return_value.status = "left"
+            newcomer = private_update(41, "Привет", actor=206)
+            await runtime.handle(newcomer, bot)
+            self.assertEqual(2, len(model.requests))
+            self.assertIn("/budget_accept", newcomer.message.reply_text.await_args.args[0])
+            self.assertFalse(store.has_provider_notice(205))
+            self.assertTrue(store.can_skip_provider_notice(205))
+            self.assertFalse(store.can_skip_provider_notice(206))
+
+    async def test_accountant_can_credit_members_who_never_accepted_notice(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            roles = BudgetRoles(202, 203, 204)
+            budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
+            model = ScriptedModel(Reply("Вижу резидента."))
+            store.accept_provider_notice(202)
+            runtime = TelegramBudget(
+                budget,
+                store,
+                BudgetLoop(model, BUDGET_TOOLS),
+                TestReceiptReader(),
+                -100123,
+                roles.accountant_id,
+            )
+            group = private_update(50, "Привет", actor=205)
+            group.chat_member = None
+            group.message.chat_id = -100123
+            group.message.chat.type = "supergroup"
+            group.message.from_user.username = "new_resident"
+            runtime.observe_resident_group(group)
+            self.assertEqual(205, store.resident_by_username("new_resident"))
+            self.assertFalse(store.has_provider_notice(205))
+            self.assertEqual((), store.group_context(-100123, "user"))
+
+            bot = AsyncMock(spec=Bot)
+
+            async def get_member(chat_id: int, user_id: int) -> MagicMock:
+                assert chat_id == -100123
+                member = MagicMock()
+                member.status = "member"
+                member.user = User(
+                    user_id,
+                    "Test",
+                    False,
+                    username="silent_resident" if user_id == 206 else "accountant",
+                )
+                return member
+
+            bot.get_chat_member.side_effect = get_member
+            update = private_update(51, "Это его взнос", reply_to=49, actor=202)
+            update.message.reply_to_message.forward_origin = MessageOriginUser(
+                datetime(2026, 12, 2, tzinfo=UTC), User(206, "Test", False)
+            )
+            await runtime.handle(update, bot)
+            bot.get_chat_member.assert_any_await(-100123, 206)
+            self.assertEqual(["@silent_resident"], model.contexts[0]["referenced_residents"])
+            self.assertFalse(store.has_provider_notice(206))
+            paid = date(2026, 12, 2)
+            receipt = budget.record_known_receipt(
+                BudgetTurn(202, "received", local_date=paid),
+                ReceiptEvidence(25_000, paid, "space", payer_label="Synthetic payer"),
+            )
+            allocated = budget.record_allocation(
+                BudgetTurn(202, "allocation", payment_id=receipt.payment.id),
+                (
+                    AllocationLine(
+                        Purpose.CONTRIBUTION, 25_000, paid.replace(day=1), "@silent_resident"
+                    ),
+                ),
+            )
+            self.assertEqual("206", allocated.payment.factual_lines[0].resident_id)
+
     async def test_group_reply_restores_its_entire_branch_after_reopen(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "budget.sqlite"
@@ -324,10 +422,12 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                     Reply("Как разнести платёж?"),
                 )
             )
+            bot.get_chat_member.return_value.status = "left"
             before_notice = private_update(1, "Перевёл 60 тысяч")
             await first.handle(before_notice, bot)
             self.assertIn("OpenAI", before_notice.message.reply_text.await_args.args[0])
-            bot.get_chat_member.assert_not_awaited()
+            bot.get_chat_member.assert_awaited_once_with(-100123, 201)
+            bot.get_chat_member.return_value.status = "member"
             await first.accept_notice(private_update(3, "/budget_accept"))
             bot.send_message.return_value.chat_id = 202
             bot.send_message.return_value.message_id = 301

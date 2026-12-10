@@ -14,6 +14,7 @@ from hackerspace_backend.application.budget import (
     IntermediaryTransfer,
     ReceiptEvidence,
 )
+from hackerspace_backend.domain.budget_dnd import DndCollection, DndEntry
 from hackerspace_backend.domain.budget_expense import Expense, ExpensePurpose
 from hackerspace_backend.domain.budget_payment import (
     AllocationLine,
@@ -152,6 +153,10 @@ CREATE TABLE IF NOT EXISTS budget_projection_checkpoint (
 CREATE TABLE IF NOT EXISTS budget_provider_notice (
     actor_id INTEGER PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS budget_provider_notice_exemption (
+    actor_id INTEGER PRIMARY KEY,
+    granted_on TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS budget_accountant_card (
     source_ref TEXT PRIMARY KEY
 );
@@ -175,6 +180,14 @@ CREATE TABLE IF NOT EXISTS budget_receipt_media (
     case_id TEXT PRIMARY KEY REFERENCES budget_case(id),
     file_id TEXT NOT NULL,
     media_type TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS budget_dnd_collection (
+    id TEXT PRIMARY KEY,
+    source_ref TEXT NOT NULL UNIQUE,
+    paid_on TEXT NOT NULL,
+    target_month TEXT NOT NULL,
+    master TEXT,
+    entries TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS budget_expense (
     id TEXT PRIMARY KEY,
@@ -509,6 +522,48 @@ class SqliteBudgetStore:
             if after != before:
                 self._write_payment(connection, after.payment)
             return after
+
+    @staticmethod
+    def _dnd_collection(row: tuple[str, str, str, str, str | None, str]) -> DndCollection:
+        identifier, source, paid, month, master, entries = row
+        return DndCollection(
+            identifier,
+            source,
+            date.fromisoformat(paid),
+            date.fromisoformat(month),
+            master,
+            tuple(DndEntry(item["player"], item["amount"]) for item in json.loads(entries)),
+        )
+
+    def record_dnd_collection(self, collection: DndCollection) -> DndCollection:
+        with self._connection(write=True) as connection:
+            existing = connection.execute(
+                "SELECT * FROM budget_dnd_collection WHERE source_ref = ?", (collection.source_ref,)
+            ).fetchone()
+            if existing is not None:
+                stored = self._dnd_collection(existing)
+                if stored != replace(collection, id=stored.id):
+                    raise ValueError("this source already records a different D&D collection")
+                return stored
+            connection.execute(
+                "INSERT INTO budget_dnd_collection VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    collection.id,
+                    collection.source_ref,
+                    collection.paid_on.isoformat(),
+                    collection.target_month.isoformat(),
+                    collection.master,
+                    json.dumps([asdict(line) for line in collection.entries], ensure_ascii=False),
+                ),
+            )
+            return collection
+
+    def dnd_snapshot(self) -> tuple[DndCollection, ...]:
+        with self._connection() as connection:
+            return tuple(
+                self._dnd_collection(row)
+                for row in connection.execute("SELECT * FROM budget_dnd_collection ORDER BY rowid")
+            )
 
     def record_expense(self, expense: Expense) -> Expense:
         with self._connection(write=True) as connection:
@@ -846,6 +901,26 @@ class SqliteBudgetStore:
             return (
                 connection.execute(
                     "SELECT 1 FROM budget_provider_notice WHERE actor_id = ?", (actor_id,)
+                ).fetchone()
+                is not None
+            )
+
+    def grant_provider_notice_exemptions(
+        self, actor_ids: tuple[int, ...], granted_on: date
+    ) -> None:
+        with self._connection(write=True) as connection:
+            connection.executemany(
+                "INSERT OR IGNORE INTO budget_provider_notice_exemption VALUES (?, ?)",
+                ((actor_id, granted_on.isoformat()) for actor_id in actor_ids),
+            )
+
+    def can_skip_provider_notice(self, actor_id: int) -> bool:
+        with self._connection() as connection:
+            return (
+                connection.execute(
+                    "SELECT 1 FROM budget_provider_notice WHERE actor_id = ? "
+                    "UNION ALL SELECT 1 FROM budget_provider_notice_exemption WHERE actor_id = ?",
+                    (actor_id, actor_id),
                 ).fetchone()
                 is not None
             )
