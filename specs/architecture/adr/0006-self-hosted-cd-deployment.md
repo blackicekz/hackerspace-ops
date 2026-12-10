@@ -16,11 +16,22 @@ contents, matching the repository's no-secrets-in-git norm
 every push and pull request, while `deploy`, in this stage, is invoked independently once a change
 is ready to reach the target host.
 
-The operator-managed `.env` lives at a fixed path outside any workflow's checkout directory —
-`/opt/github-actions-runner/secrets/hackerspace-ops.env` on the target host — rather than inside
-the repository working copy. `actions/checkout` runs `git clean -ffdx` before every checkout, which
-deletes untracked files, so a `.env` placed inside the checkout would not survive the next run. The
-`deploy` workflow copies the fixed-path file into the checkout immediately after checking it out
+The deployed working copy lives at a fixed path, `/opt/hackerspace-ops`, rather than in the
+runner's own workspace (`_work/`). The runner workspace belongs to the CI agent: its location
+depends on the runner's installation and the repository name, and `actions/checkout` cannot place
+code outside it. A fixed directory gives operators and developers a stable place to read the
+deployed code, run `docker compose logs`, and inspect the service, independent of the runner. The
+`deploy` workflow therefore does not use `actions/checkout`; it clones the repository into
+`/opt/hackerspace-ops` on its first run and afterwards fetches and force-checks-out the dispatched
+commit (`$GITHUB_SHA`) there, removing untracked files but keeping git-ignored ones. The operator
+creates `/opt/hackerspace-ops` once, empty and writable by the runner's user; the runner cannot
+create directories under `/opt` itself. The directory is a deployment target, not a development
+working copy: each deploy discards uncommitted edits made there.
+
+The operator-managed `.env` lives at a fixed path outside the deployed working copy —
+`/opt/github-actions-runner/secrets/hackerspace-ops.env` on the target host — so the secret is kept
+apart from code that developers may read. The `deploy` workflow copies that file into
+`/opt/hackerspace-ops/.env` with owner-only permissions (`install -m 600`) after syncing the code
 and before building the image; this is a copy of existing operator content, not workflow-authored
 configuration.
 
