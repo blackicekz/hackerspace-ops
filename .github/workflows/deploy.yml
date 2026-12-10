@@ -28,8 +28,55 @@ jobs:
           git -C "$DEPLOY_DIR" clean -ffd
           git -C "$DEPLOY_DIR" rev-parse --verify HEAD
 
-      - name: Provide operator-managed .env
-        run: install -m 600 /opt/github-actions-runner/secrets/hackerspace-ops.env "$DEPLOY_DIR/.env"
+      - name: Install deployment credentials
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import tempfile
+          from pathlib import Path
+
+          def replace_private(path, content):
+              with tempfile.NamedTemporaryFile(
+                  mode="w", encoding="utf-8", dir=path.parent, delete=False
+              ) as staged:
+                  temporary_path = Path(staged.name)
+                  try:
+                      staged.write(content)
+                      staged.close()
+                      temporary_path.replace(path)
+                  finally:
+                      temporary_path.unlink(missing_ok=True)
+
+          token = os.environ["TELEGRAM_BOT_TOKEN"]
+          if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
+              raise SystemExit("Set a valid TELEGRAM_BOT_TOKEN Actions secret.")
+          try:
+              account = json.loads(os.environ["GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON"])
+              if account["type"] != "service_account" or not all(
+                  account[field] for field in ("client_email", "private_key", "token_uri")
+              ):
+                  raise ValueError
+          except (ValueError, TypeError, KeyError):
+              raise SystemExit("Set a valid GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON Actions secret.") from None
+
+          secrets_dir = Path("/opt/github-actions-runner/secrets")
+          deploy_dir = Path(os.environ["DEPLOY_DIR"])
+          account_path = secrets_dir / "hackerspace-budget" / "google-service-account.json"
+          config = (secrets_dir / "hackerspace-ops.env").read_text(encoding="utf-8")
+          managed_keys = r"^\s*(?:export\s+)?(?:TELEGRAM_BOT_TOKEN|HACKERSPACE_GOOGLE_SERVICE_ACCOUNT_FILE)\s*="
+          lines = [line for line in config.splitlines() if not re.match(managed_keys, line)]
+          lines.extend([
+              f"TELEGRAM_BOT_TOKEN={token}",
+              f"HACKERSPACE_GOOGLE_SERVICE_ACCOUNT_FILE={account_path}",
+          ])
+          replace_private(account_path, json.dumps(account) + "\n")
+          replace_private(deploy_dir / ".env", "\n".join(lines) + "\n")
+          PY
 
       - name: Build bot image
         working-directory: ${{ env.DEPLOY_DIR }}
@@ -65,5 +112,6 @@ jobs:
       - name: Deploy bot and exporter
         working-directory: ${{ env.DEPLOY_DIR }}
         run: |
-          docker compose -f compose.yaml -f compose.budget.yaml -f compose.sheets.yaml up -d --wait bot budget-exporter
+          docker compose -f compose.yaml -f compose.budget.yaml -f compose.sheets.yaml \
+            up -d --force-recreate --wait --wait-timeout 60 bot budget-exporter
           docker compose -f compose.yaml -f compose.budget.yaml -f compose.sheets.yaml ps
