@@ -6,18 +6,34 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  DEPLOY_DIR: /opt/hackerspace-ops
+
 jobs:
   deploy:
     runs-on: self-hosted
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Sync code into deploy directory
+        run: |
+          if [ ! -d "$DEPLOY_DIR/.git" ]; then
+            git clone "https://github.com/${GITHUB_REPOSITORY}.git" "$DEPLOY_DIR"
+            git -C "$DEPLOY_DIR" config core.sharedRepository group
+          fi
+          git -C "$DEPLOY_DIR" fetch --prune origin
+          git -C "$DEPLOY_DIR" checkout --force --detach "$GITHUB_SHA"
+          git -C "$DEPLOY_DIR" clean -ffd
 
       - name: Provide operator-managed .env
-        run: cp /opt/github-actions-runner/secrets/hackerspace-ops.env .env
+        run: install -m 600 /opt/github-actions-runner/secrets/hackerspace-ops.env "$DEPLOY_DIR/.env"
 
       - name: Build bot image
+        working-directory: ${{ env.DEPLOY_DIR }}
         run: docker compose build bot
 
       - name: Deploy bot
+        working-directory: ${{ env.DEPLOY_DIR }}
         run: docker compose up -d bot
