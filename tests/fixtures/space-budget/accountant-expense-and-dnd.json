@@ -76,6 +76,31 @@
       "expected_handles": [
         "@player_c"
       ]
+    },
+    {
+      "id": "confirmed-group-collection",
+      "history": [
+        [
+          "user",
+          "Отчёт по ДНД: @player_c +2 человека 12 000"
+        ],
+        [
+          "assistant",
+          "12 000 за всех или за каждого? Кто ГМ, когда игра и у кого деньги?"
+        ]
+      ],
+      "text": "12 000 за всех троих, по 4 000 на игрока. Игра 5 декабря 2026, деньги у мастера @test_master.",
+      "expected_collection": {
+        "master": "@test_master",
+        "date": "2026-12-05",
+        "month": "2026-12-01",
+        "entries": [
+          [
+            "@player_c",
+            12000
+          ]
+        ]
+      }
     }
   ]
 }

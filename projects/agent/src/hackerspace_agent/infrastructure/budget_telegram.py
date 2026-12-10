@@ -15,11 +15,13 @@ from hackerspace_backend.application.budget import Budget, BudgetTurn
 from hackerspace_backend.domain.budget_payment import ReceiptStatus
 from telegram import (
     Bot,
+    ChatMember,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputFile,
     Message,
     MessageEntity,
+    MessageOriginUser,
     Update,
 )
 from telegram.constants import ChatAction
@@ -208,6 +210,58 @@ class TelegramBudget:
             fallback = f"{caption}\nГрафик не удалось отправить."
             return await message.reply_text(fallback, do_quote=quote), fallback
 
+    def observe_resident_group(self, update: Update) -> None:
+        membership = update.chat_member
+        if membership is not None and membership.chat.id == self._resident_chat_id:
+            self._observe_membership(membership.new_chat_member)
+            return
+        message = update.message
+        if (
+            message is not None
+            and message.chat_id == self._resident_chat_id
+            and message.chat.type in {"group", "supergroup"}
+            and message.from_user is not None
+            and not message.from_user.is_bot
+        ):
+            user = message.from_user
+            self._store.observe_telegram_identity(user.id, user.username, resident=True)
+
+    def _observe_membership(self, membership: ChatMember) -> bool:
+        user = membership.user
+        resident = membership.status in {"creator", "administrator", "member"} or (
+            membership.status == "restricted" and bool(getattr(membership, "is_member", False))
+        )
+        if not user.is_bot:
+            self._store.observe_telegram_identity(user.id, user.username, resident=resident)
+        return resident and not user.is_bot
+
+    async def _observe_accountant_references(self, message: Message, bot: Bot) -> tuple[str, ...]:
+        users = set()
+        for item in (message, message.reply_to_message):
+            if item is None:
+                continue
+            origin = item.forward_origin
+            if isinstance(origin, MessageOriginUser) and not origin.sender_user.is_bot:
+                users.add(origin.sender_user.id)
+            entities = item.entities if item.text is not None else item.caption_entities
+            users.update(
+                entity.user.id
+                for entity in entities
+                if entity.type == MessageEntity.TEXT_MENTION
+                and entity.user is not None
+                and not entity.user.is_bot
+            )
+        handles = []
+        for user_id in sorted(users):
+            try:
+                membership = await bot.get_chat_member(self._resident_chat_id, user_id)
+            except TelegramError as error:
+                trace("telegram.membership_error", level=logging.WARNING, error=error)
+                continue
+            if self._observe_membership(membership) and membership.user.username:
+                handles.append(f"@{membership.user.username}")
+        return tuple(handles)
+
     async def handle_group(self, update: Update, bot: Bot) -> None:
         message = update.message
         if (
@@ -230,7 +284,7 @@ class TelegramBudget:
         reply_to_bot = (
             parent is not None and parent.from_user is not None and parent.from_user.id == bot.id
         )
-        consented = self._store.has_provider_notice(message.from_user.id)
+        consented = self._store.can_skip_provider_notice(message.from_user.id)
         if consented and message.text and message.effective_attachment is None:
             self._store.record_group_context(
                 message.chat_id, message.message_id, "user", message.text[:3000]
@@ -336,9 +390,34 @@ class TelegramBudget:
         if sender is None or sender.is_bot:
             return
 
-        if not self._store.has_provider_notice(sender.id):
-            await message.reply_text(_NOTICE)
-            return
+        referenced_residents = (
+            await self._observe_accountant_references(message, bot)
+            if sender.id == self._accountant_id
+            else ()
+        )
+
+        username = sender.username
+        try:
+            membership = await bot.get_chat_member(self._resident_chat_id, sender.id)
+            resident = membership.status in {"creator", "administrator", "member"} or (
+                membership.status == "restricted" and bool(getattr(membership, "is_member", False))
+            )
+            self._store.observe_telegram_identity(sender.id, username, resident=resident)
+        except TelegramError as error:
+            trace("telegram.membership_error", level=logging.WARNING, error=error)
+            resident = False
+
+        local_date = message.date.astimezone(LOCAL_TZ).date()
+        if not self._store.can_skip_provider_notice(sender.id):
+            if not resident:
+                await message.reply_text(_NOTICE)
+                return
+            self._store.grant_provider_notice_exemptions((sender.id,), local_date)
+            await message.reply_text(
+                "Ты в чате резидентов, поэтому бюджетный режим включён автоматически. "
+                "Для ответа бот передаёт сообщения и квитанции в OpenAI Codex. "
+                "Сведения о платежах хранятся в журнале спейса."
+            )
 
         source = _reference(message.chat_id, message.message_id)
         history = _merge_history(
@@ -356,17 +435,6 @@ class TelegramBudget:
             )
         if target is None and message.reply_to_message is None and message.text:
             target = self._store.unambiguous_claim_for_actor(sender.id)
-        username = sender.username
-        try:
-            membership = await bot.get_chat_member(self._resident_chat_id, sender.id)
-            resident = membership.status in {"creator", "administrator", "member"} or bool(
-                membership.status == "restricted" and getattr(membership, "is_member", False)
-            )
-            self._store.observe_telegram_identity(sender.id, username, resident=resident)
-        except TelegramError as error:
-            trace("telegram.membership_error", level=logging.WARNING, error=error)
-            resident = False
-
         async with _typing(bot, message.chat_id):
             try:
                 receipt, fingerprint, receipt_media = await self._extract(message, bot)
@@ -399,12 +467,13 @@ class TelegramBudget:
                     source,
                     resident,
                     target,
-                    message.date.astimezone(ZoneInfo("Asia/Almaty")).date(),
+                    local_date,
                     f"@{username}" if username else sender.full_name,
                 ),
                 analytics=analytics,
                 attachment=receipt,
                 attachment_fingerprint=fingerprint,
+                referenced_residents=referenced_residents,
                 member_count=lambda: self._member_count(bot),
                 last_contribution_month=self._store.last_reply_contribution_month(
                     message.chat_id, before=message.message_id

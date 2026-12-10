@@ -9,6 +9,7 @@ from typing import Protocol
 from hackerspace_backend.application.budget_journal import JournalSnapshot, JournalView
 from hackerspace_backend.application.journal_report import JournalReport, ReportQuery
 from hackerspace_backend.application.ports import IdentifierGenerator
+from hackerspace_backend.domain.budget_dnd import DndCollection, DndEntry
 from hackerspace_backend.domain.budget_expense import Expense, ExpensePurpose
 from hackerspace_backend.domain.budget_payment import (
     AllocationLine,
@@ -128,6 +129,8 @@ class BudgetRepository(Protocol):
     def record_claim(
         self, case: BudgetCase, *, route_id: str | None = None, fingerprint: str | None = None
     ) -> BudgetCase: ...
+
+    def record_dnd_collection(self, collection: DndCollection) -> DndCollection: ...
 
     def record_expense(self, expense: Expense) -> Expense: ...
 
@@ -547,6 +550,24 @@ class Budget:
             return replace(case, payment=case.payment.decide(decision))
 
         return self._repository.update(self._bound_id(turn), change)
+
+    def record_dnd_collection(
+        self,
+        turn: BudgetTurn,
+        *,
+        paid_on: date,
+        target_month: date,
+        master: str | None,
+        entries: tuple[DndEntry, ...],
+    ) -> DndCollection:
+        self._require_accountant(turn)
+        if turn.local_date is not None and paid_on > turn.local_date:
+            raise ValueError("D&D collection date cannot be in the future")
+        return self._repository.record_dnd_collection(
+            DndCollection(
+                self._identifiers.new_id(), turn.source_ref, paid_on, target_month, master, entries
+            )
+        )
 
     def record_expense(
         self,

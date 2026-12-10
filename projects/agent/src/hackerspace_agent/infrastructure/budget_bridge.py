@@ -10,6 +10,7 @@ from hackerspace_backend.application.budget import (
     ReceiptEvidence,
     RecipientMismatch,
 )
+from hackerspace_backend.domain.budget_dnd import DndEntry
 from hackerspace_backend.domain.budget_expense import ExpensePurpose
 from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, ReceiptStatus
 from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLimit, RefundLine
@@ -157,6 +158,27 @@ BUDGET_TOOLS = (
         ),
     ),
     Tool("mark_not_received", "Record the accountant's explicit nonreceipt.", _schema({}, [])),
+    Tool(
+        "record_dnd_collection",
+        "Record an actual D&D collection reported by the accountant. "
+        "Use one row per reported payment, one batch per report, and an explicit cash location. "
+        "For a group paying one total, keep one row with the named payer and agreed total. "
+        "Never use this for a game master's settlement or for resident dues.",
+        _schema(
+            {
+                "paid_on": _TEXT,
+                "target_month": _TEXT,
+                "cash_location": {"type": "string", "enum": ["space", "game_master"]},
+                "master": _TEXT,
+                "lines": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": _schema({"player": _TEXT, "amount": _AMOUNT}, ["player", "amount"]),
+                },
+            },
+            ["paid_on", "target_month", "cash_location", "lines"],
+        ),
+    ),
     Tool(
         "record_expense",
         "Record a completed expense reported by the accountant. For rent, utilities, internet, "
@@ -332,6 +354,7 @@ class BudgetBridge:
         member_count: MemberCount | None = None,
         last_contribution_month: str | None = None,
         analytics: AnalyticsTurn | None = None,
+        referenced_residents: tuple[str, ...] = (),
     ) -> None:
         self._budget = budget
         self._turn = turn
@@ -342,6 +365,7 @@ class BudgetBridge:
         self._member_count = member_count
         self._last_contribution_month = last_contribution_month
         self._analytics = analytics
+        self._referenced_residents = referenced_residents
 
     @property
     def payment_id(self) -> str | None:
@@ -355,6 +379,8 @@ class BudgetBridge:
 
     async def read_context(self) -> dict[str, Json]:
         context: dict[str, Json] = {"roles": list(self._budget.capabilities(self._turn))}
+        if self._referenced_residents:
+            context["referenced_residents"] = list(self._referenced_residents)
         if self._attachment is not None:
             context["receipt_destination"] = self._receipt_destination()
         context["tariffs"] = [
@@ -499,6 +525,34 @@ class BudgetBridge:
                 case "mark_not_received":
                     case = self._budget.record_receipt_decision(
                         self._turn, ReceiptStatus.NOT_RECEIVED
+                    )
+                case "record_dnd_collection":
+                    location = _required_text(data, "cash_location")
+                    master = _text(data, "master")
+                    if location == "game_master":
+                        master = _required_text(data, "master")
+                    elif location == "space":
+                        master = None
+                    else:
+                        raise ValueError("choose who received the D&D collection")
+                    collection = self._budget.record_dnd_collection(
+                        self._turn,
+                        paid_on=date.fromisoformat(_required_text(data, "paid_on")),
+                        target_month=date.fromisoformat(_required_text(data, "target_month")),
+                        master=master,
+                        entries=tuple(
+                            DndEntry(_required_text(row, "player"), _amount(row))
+                            for row in _rows(data)
+                        ),
+                    )
+                    return ToolResult(
+                        Outcome.OK,
+                        {
+                            "status": "Факт",
+                            "rows": len(collection.entries),
+                            "turnover_kzt": sum(line.amount for line in collection.entries),
+                            "cash_location": location,
+                        },
                     )
                 case "record_expense":
                     receipt = self._attachment or {}

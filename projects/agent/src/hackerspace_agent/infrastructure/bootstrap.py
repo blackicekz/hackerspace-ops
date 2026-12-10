@@ -8,6 +8,7 @@ from telegram.ext import (
     Application,
     ApplicationBuilder,
     CallbackQueryHandler,
+    ChatMemberHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
@@ -115,6 +116,16 @@ def build_application(
                     return
                 trace("telegram.turn.complete", elapsed_ms=int((monotonic() - started) * 1000))
 
+        async def observe_resident_group(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+            budget.observe_resident_group(update)
+
+        application.add_handler(
+            MessageHandler(filters.ChatType.GROUPS, observe_resident_group), group=-1
+        )
+        application.add_handler(
+            ChatMemberHandler(observe_resident_group, ChatMemberHandler.CHAT_MEMBER)
+        )
+
         async def handle_group_budget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await budget.handle_group(update, context.bot)
 
@@ -188,4 +199,4 @@ def run() -> None:
     budget = build_budget(budget_config) if budget_config is not None else None
     application = build_application(config.telegram_bot_token, config.test_chat_id, budget)
     trace("telegram.polling_start", budget="enabled" if budget else "disabled")
-    application.run_polling(allowed_updates=["message", "callback_query"])
+    application.run_polling(allowed_updates=["message", "callback_query", "chat_member"])

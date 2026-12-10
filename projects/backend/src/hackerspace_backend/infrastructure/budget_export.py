@@ -104,6 +104,7 @@ def main() -> None:
             },
             refunds=refunds,
             expenses=store.expense_snapshot(),
+            dnd_collections=store.dnd_snapshot(),
             include_plan=arguments.append_journal,
         )
 
