@@ -169,7 +169,12 @@ def build_application(
         async def start_event(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             message = update.message
             if message is not None:
-                await event_intake.start(message, context.bot, " ".join(context.args or []))
+                text = " ".join(context.args or [])
+                parent = message.reply_to_message
+                if parent is not None and parent.forward_origin is not None:
+                    source = parent.text or parent.caption or ""
+                    text = "\n\n".join(part for part in (source, text) if part)
+                await event_intake.start(message, context.bot, text)
 
         async def reply_event(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             if update.message is not None:

@@ -25,6 +25,9 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
     async def test_meetup_dialogue_through_telegram_with_scripted_boundaries(self) -> None:
         await self._replay("main", 702, 703)
 
+    async def test_event_command_starts_from_forwarded_description(self) -> None:
+        await self._replay("main", 702, 703, forwarded=True)
+
     async def test_retargeted_announcement_goes_to_the_dnd_admin_and_channel(self) -> None:
         await self._replay("dnd", 703, 702)
 
@@ -55,6 +58,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         recover_via_button: bool = False,
         series: bool = False,
         live: bool = False,
+        forwarded: bool = False,
     ) -> None:
         fixture = json.loads(Path("tests/fixtures/events/paid-meetup.json").read_text())
         steps, expected = fixture["steps"], fixture["evaluator_only"]
@@ -171,6 +175,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
             return current_time
 
         bot = AsyncMock()
+        bot.defaults.tzinfo = None
         bot.username = "fixture_bot"
         bot.get_chat_member.return_value = MagicMock(status="member")
         bot.send_message.return_value = MagicMock(chat_id=701, message_id=10)
@@ -259,14 +264,23 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
                 )
 
             app = application_at_restart()
-            context = MagicMock(bot=bot, args=[steps[0]["text"]])
+            context = MagicMock(bot=bot, args=[] if forwarded else [steps[0]["text"]])
 
             async def turn(index: int, parent: dict[str, Any] | None = None) -> None:
                 step = steps[index]
                 message = raw_message(int(step["actor_id"]), step["message_id"], system=False)
                 message["text"] = step["text"]
                 if index == 0:
-                    message["text"] = "/event " + step["text"]
+                    message["text"] = "/event" if forwarded else "/event " + step["text"]
+                    if forwarded:
+                        message["reply_to_message"] = raw_message(701, 80, system=False) | {
+                            "text": step["text"],
+                            "forward_origin": {
+                                "type": "hidden_user",
+                                "date": 0,
+                                "sender_user_name": "Original author",
+                            },
+                        }
                     message["entities"] = [{"type": "bot_command", "offset": 0, "length": 6}]
                 if parent is not None:
                     message["reply_to_message"] = parent
