@@ -33,7 +33,7 @@ class TelegramEventAmendments:
         prepare: PrepareEventAmendment,
         apply: ApplyEventAmendment,
         extractor: CodexEventExtractor,
-        render: Callable[[PublicEvent, str | None], Awaitable[bytes]],
+        render: Callable[[PublicEvent, str | None, bytes | None], Awaitable[bytes]],
         caption: Callable[[PublicEvent], str],
         admins: Mapping[str, int],
         replies: EventDialogueStore,
@@ -333,7 +333,7 @@ class TelegramEventAmendments:
                 if current.post_ref is None and occurrence is None:
                     if not _fits_caption(caption):
                         raise ValueError("updated caption exceeds the Telegram limit")
-                    image = await self._render(changed, None)
+                    image = await self._render_cover(bot, current, changed)
                     photo = await bot.send_photo(
                         chat_id=message.chat_id, photo=image, caption=caption, parse_mode="HTML"
                     )
@@ -535,9 +535,21 @@ class TelegramEventAmendments:
             caption = "\n\n".join(brief)
         if not _fits_caption(caption):
             raise ValueError("updated series caption exceeds the Telegram limit")
-        image = await self._render(first, None)
+        image = await self._render_cover(bot, current, first)
         photo = await bot.send_photo(chat, image)
         return caption, photo.photo[-1].file_id
+
+    async def _render_cover(
+        self, bot: Bot, current: StoredEventProposal, event: PublicEvent
+    ) -> bytes:
+        preferences = self._replies.draft_fields(current.draft.proposal_id)
+        color = preferences.get("cover_date_color")
+        photo_id = preferences.get("cover_photo_id")
+        photo = None
+        if isinstance(photo_id, str):
+            attachment = await bot.get_file(photo_id)
+            photo = bytes(await attachment.download_as_bytearray())
+        return await self._render(event, color if isinstance(color, str) else None, photo)
 
     async def _prompt(
         self,

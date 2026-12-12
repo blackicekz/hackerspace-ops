@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from hackerspace_agent.infrastructure.bootstrap import build_application
 from hackerspace_agent.infrastructure.event_amendment_telegram import TelegramEventAmendments
-from hackerspace_agent.infrastructure.event_dialogue_store import EventDialogueStore
+from hackerspace_agent.infrastructure.event_dialogue_store import EventDialogueStore, IntakeDraft
 from hackerspace_agent.infrastructure.event_intake import TelegramEventIntake
 from hackerspace_agent.infrastructure.event_telegram import TelegramEventApproval
 from hackerspace_backend.adapters.event_sqlite import SqliteEventProposalStore
@@ -235,6 +235,15 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
         channel.mark.return_value = True
         channel.send_notice.return_value = "notice-1"
         replies = EventDialogueStore(self.database)
+        if series == "scheduled":
+            replies.save(701, 9, IntakeDraft("series", 0, {"cover_photo_id": "old-photo"}))
+            replies.save(
+                701,
+                10,
+                IntakeDraft(
+                    "series", 1, {"cover_photo_id": "series-photo", "cover_date_color": "green"}
+                ),
+            )
         extractor = AsyncMock()
         extractor.amendment.return_value = {
             "kind": "cancel",
@@ -276,6 +285,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
         )
         app = build_application("123456:test-token", -100123, events=events, event_intake=intake)
         bot = AsyncMock()
+        bot.get_file.return_value.download_as_bytearray.return_value = bytearray(b"series-image")
         message_number = 10
 
         async def send(*args: Any, **kwargs: Any) -> Any:
@@ -448,6 +458,9 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
             caption = bot.send_photo.await_args.kwargs["caption"]
             self.assertIn("Новый анонс серии", caption)
             self.assertIn("01.01.2027", caption)
+            bot.get_file.assert_awaited_once_with("series-photo")
+            assert render.await_args is not None
+            self.assertEqual(("green", b"series-image"), render.await_args.args[1:])
         await click(701, button(photo_card=use_photo))
         admin_review_message = message_number - 1
         calendar_changes.apply.assert_not_awaited()

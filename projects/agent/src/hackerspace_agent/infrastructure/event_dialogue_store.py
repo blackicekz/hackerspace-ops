@@ -89,12 +89,12 @@ class EventDialogueStore:
             return None
         return IntakeDraft(row[0], row[1], cast(dict[str, Json], json.loads(row[2])))
 
-    def draft_fields(self, proposal_id: str, revision: int) -> dict[str, Json]:
+    def draft_fields(self, proposal_id: str, revision: int | None = None) -> dict[str, Json]:
         with closing(sqlite3.connect(self._path)) as db:
             row = db.execute(
-                "SELECT fields FROM event_dialogue_reply WHERE proposal_id = ? AND revision = ? "
-                "ORDER BY rowid DESC LIMIT 1",
-                (proposal_id, revision),
+                "SELECT fields FROM event_dialogue_reply WHERE proposal_id = ? "
+                "AND (? IS NULL OR revision = ?) ORDER BY revision DESC, rowid DESC LIMIT 1",
+                (proposal_id, revision, revision),
             ).fetchone()
         return cast(dict[str, Json], json.loads(row[0])) if row is not None else {}
 
