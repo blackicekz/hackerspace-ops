@@ -1,0 +1,45 @@
+import json
+import unittest
+from unittest.mock import Mock
+
+from hackerspace_agent.adapters.event_codex import CodexEventExtractor
+from hackerspace_backend.domain.event_proposal import VENUE_CODES
+
+
+class EventCodexTest(unittest.IsolatedAsyncioTestCase):
+    async def test_requests_strict_public_draft_and_preserves_missing_fields(self) -> None:
+        facts = {
+            "title": "Знакомство с электроникой",
+            "description": "Собираем простую схему",
+            "starts_at": "2026-12-17T19:00:00+05:00",
+            "ends_at": None,
+            "venue": None,
+            "venue_code": None,
+            "channel": "main",
+            "public_contact": None,
+            "payment_instructions": None,
+            "fee_kzt": None,
+            "participation": "paid",
+            "weekly_count": 1,
+            "cover_date_color": None,
+            "missing": ["ends_at", "venue", "fee_kzt", "payment_instructions"],
+        }
+        respond = Mock(
+            return_value={
+                "output": [{"content": [{"type": "output_text", "text": json.dumps(facts)}]}]
+            }
+        )
+        extractor = CodexEventExtractor("test-model", respond, VENUE_CODES)
+        result = await extractor.extract(
+            "Митап 17 декабря в 19:00. Внутреннее: спикеру 60%.",
+            {"title": "Знакомство с электроникой"},
+            "2026-12-12T19:00:00+05:00",
+        )
+
+        payload = respond.call_args.args[0]
+        output_format = payload["text"]["format"]
+        self.assertTrue(output_format["strict"])
+        self.assertEqual(set(facts), set(output_format["schema"]["required"]))
+        self.assertNotIn("private_terms", output_format["schema"]["properties"])
+        self.assertEqual(facts, result)
+        self.assertNotIn("60%", str(result))

@@ -9,6 +9,21 @@ COPY projects/ ./projects/
 RUN pip install --no-cache-dir ./projects/backend ./projects/agent
 CMD ["python", "-m", "hackerspace_agent"]
 
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS event-poster-deps
+ENV PUPPETEER_SKIP_DOWNLOAD=true
+WORKDIR /opt/blackice-poster/poster-layout
+COPY tools/event-poster/poster-layout/package*.json ./
+RUN npm ci --omit=dev
+
+FROM runtime AS events-runtime
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends chromium \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=event-poster-deps /usr/local/bin/node /usr/local/bin/node
+COPY --from=event-poster-deps /opt/blackice-poster/poster-layout/node_modules /opt/blackice-poster/poster-layout/node_modules
+COPY tools/event-poster/ /opt/blackice-poster/
+
 FROM runtime AS development
 RUN pip install --no-cache-dir mypy==1.17.1 ruff==0.12.8
 COPY pyproject.toml ./

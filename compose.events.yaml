@@ -1,0 +1,13 @@
+services:
+  bot:
+    build:
+      target: events-runtime
+    environment:
+      HACKERSPACE_EVENT_CALENDAR_KEY_FILE: /run/event-calendar/service-account.json
+    volumes:
+      - type: bind
+        source: ${HACKERSPACE_EVENT_CALENDAR_CREDENTIAL:?set the external Calendar credential file}
+        target: /run/event-calendar/service-account.json
+        read_only: true
+        bind:
+          create_host_path: false

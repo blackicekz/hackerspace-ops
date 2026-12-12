@@ -9,3 +9,6 @@ __pycache__
 .env
 dist
 build
+
+**/node_modules
+**/debug.local.html

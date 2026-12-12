@@ -1,9 +1,11 @@
 import asyncio
 import logging
+import re
 from time import monotonic
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from telegram import Update
+from telegram import Message, Update
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -23,12 +25,26 @@ from hackerspace_agent.adapters.telegram_bootstrap import (
 from hackerspace_agent.budget_trace import correlate, trace
 from hackerspace_agent.infrastructure.budget_runtime import build_budget
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
-from hackerspace_agent.infrastructure.config import load_bot_config, load_budget_config
+from hackerspace_agent.infrastructure.config import (
+    EventConfig,
+    load_bot_config,
+    load_budget_config,
+    load_event_config,
+)
+from hackerspace_agent.infrastructure.event_intake import TelegramEventIntake
+from hackerspace_agent.infrastructure.event_runtime import build_events
+from hackerspace_agent.infrastructure.event_telegram import TelegramEventApproval
 from hackerspace_agent.resources import RESOURCES_SCREEN
 
 
 def build_application(
-    token: str, test_chat_id: int, budget: TelegramBudget | None = None
+    token: str,
+    test_chat_id: int,
+    budget: TelegramBudget | None = None,
+    events: TelegramEventApproval | None = None,
+    event_intake: TelegramEventIntake | None = None,
+    *,
+    event_config: EventConfig | None = None,
 ) -> Application[Any, Any, Any, Any, Any, Any]:
     builder = ApplicationBuilder().token(token)
     workers: list[asyncio.Task[None]] = []
@@ -40,6 +56,8 @@ def build_application(
                 workers.append(asyncio.create_task(budget.contribution_posts.run(application.bot)))
             if budget.fundraising_enabled and budget.fundraising is not None:
                 workers.append(asyncio.create_task(budget.fundraising.run(application.bot)))
+        if event_config is not None and events is not None:
+            workers.append(asyncio.create_task(events.run_scheduled(application.bot)))
         trace("telegram.initialized", budget="enabled" if budget else "disabled")
 
     async def on_stop(application: Application[Any, Any, Any, Any, Any, Any]) -> None:
@@ -49,6 +67,32 @@ def build_application(
 
     builder.post_init(on_start).post_stop(on_stop)
     application = builder.build()
+    if event_config is not None:
+        events, event_intake, upcoming_events = build_events(event_config, application.bot)
+
+        async def show_events(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+            message = update.message
+            if message is None or message.from_user is None or message.from_user.is_bot:
+                return
+            meetings = upcoming_events()
+            if not meetings:
+                await message.reply_text("В календаре бота пока нет ближайших событий.")
+                return
+            almaty = ZoneInfo("Asia/Almaty")
+            lines = [
+                f"{event.starts_at.astimezone(almaty):%d.%m %H:%M} · {event.title}\n"
+                f"{event.venue} · {event.participation_label}"
+                for event in meetings[:5]
+            ]
+            await message.reply_text("Ближайшие события из календаря бота\n\n" + "\n\n".join(lines))
+
+        application.add_handler(
+            CommandHandler(
+                "events",
+                show_events,
+                filters.ChatType.PRIVATE | filters.Chat(event_config.resident_chat_id),
+            )
+        )
 
     async def handle(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message
@@ -100,6 +144,74 @@ def build_application(
     application.add_handler(CommandHandler("help", show_help))
     application.add_handler(CommandHandler("getmyid", show_my_id))
     application.add_handler(CommandHandler("resources", show_resources))
+    if events is not None:
+
+        async def event_approval(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            await events.handle(update, context.bot)
+
+        application.add_handler(
+            CallbackQueryHandler(
+                event_approval,
+                pattern=(
+                    r"^event:(?:(author|admin|edit|change):[a-zA-Z0-9_-]{1,32}:[1-9][0-9]*"
+                    r"|(ma|mw|mc):[a-zA-Z0-9_-]{1,32}:[0-9a-f]{12}"
+                    r"|ms:[a-zA-Z0-9_-]{1,32}:[1-9][0-9]*-[0-9]{1,2})$"
+                ),
+            )
+        )
+    if event_intake is not None:
+        active_intake = event_intake
+
+        class EventReplyFilter(filters.MessageFilter):
+            def filter(self, message: Message) -> bool:
+                return active_intake.matches(message)
+
+        async def start_event(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            message = update.message
+            if message is not None:
+                await event_intake.start(message, context.bot, " ".join(context.args or []))
+
+        async def reply_event(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            if update.message is not None:
+                await event_intake.reply(update.message, context.bot)
+
+        application.add_handler(CommandHandler("event", start_event, filters.ChatType.PRIVATE))
+        application.add_handler(
+            MessageHandler(
+                filters.ChatType.PRIVATE
+                & (filters.TEXT | filters.CaptionRegex(r"."))
+                & ~filters.COMMAND
+                & EventReplyFilter(),
+                reply_event,
+            )
+        )
+    if event_config is not None:
+        event_chats = filters.ChatType.PRIVATE | filters.Chat(event_config.resident_chat_id)
+
+        class UpcomingQuestionFilter(filters.MessageFilter):
+            def filter(self, message: Message) -> bool:
+                text = (message.text or "").strip()
+                if message.chat.type != "private":
+                    bot = message.get_bot()
+                    mention = f"@{bot.username}"
+                    if not text.casefold().startswith(mention.casefold() + " "):
+                        return False
+                    text = text[len(mention) :].strip()
+                return (
+                    re.fullmatch(
+                        r"(?:какие (?:у нас )?(?:будут |ближайшие )?(?:события|мероприятия)"
+                        r"(?: (?:будут|предстоят|планируются))?"
+                        r"|(?:что|какие планы) (?:у нас )?по мероприятиям"
+                        r"|(?:покажи |назови )?ближайшие (?:события|мероприятия))[?!.]*",
+                        text,
+                        re.IGNORECASE,
+                    )
+                    is not None
+                )
+
+        application.add_handler(
+            MessageHandler(event_chats & filters.TEXT & UpcomingQuestionFilter(), show_events)
+        )
     if budget is not None:
 
         async def handle_budget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -197,6 +309,8 @@ def run() -> None:
         logging.getLogger(noisy_logger).setLevel(logging.WARNING)
     budget_config = load_budget_config()
     budget = build_budget(budget_config) if budget_config is not None else None
-    application = build_application(config.telegram_bot_token, config.test_chat_id, budget)
+    application = build_application(
+        config.telegram_bot_token, config.test_chat_id, budget, event_config=load_event_config()
+    )
     trace("telegram.polling_start", budget="enabled" if budget else "disabled")
     application.run_polling(allowed_updates=["message", "callback_query", "chat_member"])

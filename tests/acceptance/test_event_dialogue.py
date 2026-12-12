@@ -1,0 +1,373 @@
+import json
+import os
+import unittest
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+from hackerspace_agent.adapters.codex_oauth import CodexOAuth
+from hackerspace_agent.adapters.event_codex import CodexEventExtractor
+from hackerspace_agent.infrastructure.bootstrap import build_application
+from hackerspace_agent.infrastructure.event_dialogue_store import EventDialogueStore
+from hackerspace_agent.infrastructure.event_intake import TelegramEventIntake
+from hackerspace_agent.infrastructure.event_telegram import TelegramEventApproval
+from hackerspace_backend.adapters.event_sqlite import SqliteEventProposalStore
+from hackerspace_backend.application.prepare_event import PrepareEvent
+from hackerspace_backend.application.publish_event import PublishEvent
+from hackerspace_backend.domain.event_proposal import VENUE_CODES
+from telegram import Message, Update
+from telegram.error import NetworkError
+
+
+class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
+    async def test_meetup_dialogue_through_telegram_with_scripted_boundaries(self) -> None:
+        await self._replay("main", 702, 703)
+
+    async def test_retargeted_announcement_goes_to_the_dnd_admin_and_channel(self) -> None:
+        await self._replay("dnd", 703, 702)
+
+    async def test_admin_reply_schedules_announcement_and_applies_calendar_now(self) -> None:
+        await self._replay("main", 702, 703, schedule=True)
+
+    async def test_return_retires_old_approval_and_recovers_delivery_to_author(self) -> None:
+        await self._replay("main", 702, 703, return_for_edits=True)
+
+    async def test_return_notice_button_restores_a_lost_message_binding(self) -> None:
+        await self._replay("main", 702, 703, return_for_edits=True, recover_via_button=True)
+
+    async def test_series_shows_each_date_and_creates_each_calendar_entry_before_post(self) -> None:
+        await self._replay("main", 702, 703, series=True)
+
+    @unittest.skipUnless(os.getenv("HACKERSPACE_RUN_EVENT_LIVE_EVAL") == "1", "live eval is opt-in")
+    async def test_live_codex_public_projection_for_synthetic_meetup(self) -> None:
+        await self._replay("main", 702, 703, live=True)
+
+    async def _replay(
+        self,
+        channel: str,
+        admin: int,
+        other_admin: int,
+        *,
+        schedule: bool = False,
+        return_for_edits: bool = False,
+        recover_via_button: bool = False,
+        series: bool = False,
+        live: bool = False,
+    ) -> None:
+        fixture = json.loads(Path("tests/fixtures/events/paid-meetup.json").read_text())
+        steps, expected = fixture["steps"], fixture["evaluator_only"]
+        steps[4]["actor_id"] = str(admin)
+        if channel == "dnd":
+            steps[2]["text"] += " Анонс отправь в «Подземелья и хакеры»."
+        if series:
+            steps[2]["text"] += " Затем ещё две встречи по пятницам."
+        planned = "2026-12-17T16:00:00+05:00"
+        if schedule:
+            steps[4]["text"] = "Одобряю, публикуй 17 декабря в 16:00."
+        feedback = (
+            "Верни на доработку. Укажи, что всё оборудование выдаём на месте. "
+            "Внутреннее замечание RETURN-PRIVATE."
+        )
+        if return_for_edits:
+            steps[4]["text"] = feedback
+            steps.extend(
+                [
+                    {"actor_id": str(admin), "message_id": 20, "text": feedback},
+                    {"actor_id": "701", "message_id": 22, "text": "Да, добавь про оборудование."},
+                    {"actor_id": "701", "message_id": 24, "text": "Одобряю новую версию."},
+                    {"actor_id": str(admin), "message_id": 26, "text": "Публикуй сразу."},
+                ]
+            )
+        first = {
+            "title": expected["title"],
+            "description": expected["description"],
+            "starts_at": "2026-12-17T19:00:00+05:00",
+            "ends_at": None,
+            "venue": None,
+            "venue_code": None,
+            "channel": "main",
+            "public_contact": None,
+            "payment_instructions": None,
+            "fee_kzt": None,
+            "participation": "paid",
+            "weekly_count": 1,
+            "cover_date_color": None,
+            "missing": ["ends_at", "venue", "fee_kzt"],
+        }
+        complete = first | {
+            "ends_at": "2026-12-17T21:00:00+05:00",
+            "venue": "hall",
+            "venue_code": "hall",
+            "public_contact": expected["public_contact"],
+            "payment_instructions": expected["payment_instructions"],
+            "fee_kzt": 4000,
+            "missing": [],
+        }
+        selected = complete | {
+            "weekly_count": 3 if series else 1,
+            "channel": channel,
+            "starts_at": expected["starts_at"],
+            "ends_at": expected["ends_at"],
+            "cover_date_color": "green",
+        }
+        decision: dict[str, str | None] = {
+            "action": "schedule" if schedule else "publish_now",
+            "publish_at": planned if schedule else None,
+        }
+        if return_for_edits:
+            decision = {"action": "return", "publish_at": None}
+        extra = (
+            (
+                *((decision,) if not recover_via_button else ()),
+                selected | {"description": "Оборудование выдаём на месте."},
+                {"approve": True},
+                {"action": "publish_now", "publish_at": None},
+            )
+            if return_for_edits
+            else ()
+        )
+        responses = iter(
+            (
+                first,
+                complete,
+                {"approve": False},
+                selected,
+                {"approve": True},
+                decision,
+                *extra,
+            )
+        )
+        inputs: list[str] = []
+        extracted_feedback: list[str] = []
+
+        oauth = (
+            CodexOAuth(
+                Path(os.environ["HACKERSPACE_CODEX_CREDENTIAL_CACHE"]),
+                os.environ["HACKERSPACE_CODEX_ACCOUNT_ID"],
+            )
+            if live
+            else None
+        )
+        model = os.getenv("HACKERSPACE_EVENT_MODEL") or "gpt-6-luna" if live else "test-model"
+
+        def respond(payload: dict[str, Any]) -> dict[str, Any]:
+            source = json.loads(payload["input"][0]["content"][0]["text"])
+            inputs.append(source["message"])
+            if reason := source.get("current_draft", {}).get("review_feedback"):
+                extracted_feedback.append(reason)
+            if oauth is not None:
+                return oauth.respond(payload)
+            return {
+                "output": [
+                    {"content": [{"type": "output_text", "text": json.dumps(next(responses))}]}
+                ]
+            }
+
+        current_time = datetime.fromisoformat(fixture["setup"]["now"])
+
+        def clock() -> datetime:
+            return current_time
+
+        bot = AsyncMock()
+        bot.username = "fixture_bot"
+        bot.get_chat_member.return_value = MagicMock(status="member")
+        bot.send_message.return_value = MagicMock(chat_id=701, message_id=10)
+        return_attempts = 0
+
+        async def send_message(*args: Any, **kwargs: Any) -> Any:
+            nonlocal return_attempts
+            if args and args[0] == 701 and "Админ вернул анонс" in args[1]:
+                return_attempts += 1
+                if return_attempts == 1:
+                    raise NetworkError("fixture")
+                return MagicMock(chat_id=701, message_id=21)
+            if kwargs:
+                return MagicMock(chat_id=701, message_id=10)
+            message_id = 19 if "Не удалось уведомить автора" in args[1] else 27
+            return MagicMock(chat_id=args[0], message_id=message_id)
+
+        if return_for_edits:
+            bot.send_message.side_effect = send_message
+        calendar = AsyncMock()
+        posts = AsyncMock()
+        effects: list[str] = []
+
+        async def calendar_create(*args: Any) -> str:
+            effects.extend(("calendar_create", "calendar_confirmed"))
+            return f"calendar-{args[0]}" if series else "calendar-1"
+
+        async def post_send(*args: Any) -> str:
+            effects.append("announcement_send")
+            return "post-1"
+
+        calendar.create.side_effect = calendar_create
+        calendar.find.return_value = "calendar-1"
+        posts.send.side_effect = post_send
+
+        def raw_message(chat: int, message_id: int, *, system: bool = True) -> dict[str, Any]:
+            return {
+                "message_id": message_id,
+                "date": 0,
+                "chat": {"id": chat, "type": "private"},
+                "from": {"id": 99 if system else chat, "is_bot": system, "first_name": "Fixture"},
+            }
+
+        def preview(message_id: int, cover: str) -> Message:
+            photo = [{"file_id": cover, "file_unique_id": cover, "width": 20, "height": 20}]
+            return Message.de_json(raw_message(701, message_id) | {"photo": photo}, bot)
+
+        bot.send_photo.side_effect = [
+            preview(12, "cover-v1"),
+            preview(14, "cover-v2"),
+            MagicMock(chat_id=admin, message_id=17),
+        ]
+        if return_for_edits:
+            bot.send_photo.side_effect = [
+                preview(12, "cover-v1"),
+                preview(14, "cover-v2"),
+                MagicMock(chat_id=admin, message_id=17),
+                preview(23, "cover-v3"),
+                MagicMock(chat_id=admin, message_id=25),
+            ]
+        render = AsyncMock(return_value=b"fake-png")
+        with TemporaryDirectory() as tmp:
+            store = SqliteEventProposalStore(Path(tmp) / "events.sqlite")
+            prepare = PrepareEvent(store)
+            publish = PublishEvent(calendar, posts, {"main": "702", "dnd": "703"}, clock, store)
+            approval = TelegramEventApproval(
+                prepare,
+                publish,
+                {"main": 702, "dnd": 703},
+                EventDialogueStore(Path(tmp) / "events.sqlite"),
+            )
+
+            def application_at_restart() -> Any:
+                intake = TelegramEventIntake(
+                    prepare,
+                    approval,
+                    CodexEventExtractor(model, respond, VENUE_CODES),
+                    render,
+                    -100123,
+                    clock,
+                    EventDialogueStore(Path(tmp) / "events.sqlite"),
+                    frozenset({"main", "dnd"}),
+                )
+                return build_application(
+                    "123456:test-token", -100123, events=approval, event_intake=intake
+                )
+
+            app = application_at_restart()
+            context = MagicMock(bot=bot, args=[steps[0]["text"]])
+
+            async def turn(index: int, parent: dict[str, Any] | None = None) -> None:
+                step = steps[index]
+                message = raw_message(int(step["actor_id"]), step["message_id"], system=False)
+                message["text"] = step["text"]
+                if index == 0:
+                    message["text"] = "/event " + step["text"]
+                    message["entities"] = [{"type": "bot_command", "offset": 0, "length": 6}]
+                if parent is not None:
+                    message["reply_to_message"] = parent
+                update = Update.de_json({"update_id": index, "message": message}, bot)
+                assert update is not None
+                handler = next(h for h in app.handlers[0] if h.check_update(update))
+                await handler.callback(update, context)
+
+            await turn(0)
+            self.assertIn("окончание", bot.send_message.await_args.kwargs["text"])
+            app = application_at_restart()
+            await turn(1, raw_message(701, 10))
+            app = application_at_restart()
+            first_markup = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+            await turn(2, raw_message(701, 12) | {"reply_markup": first_markup.to_dict()})
+            author_markup = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+            await turn(3, raw_message(701, 14) | {"reply_markup": author_markup.to_dict()})
+            review = bot.send_photo.await_args.kwargs
+            self.assertEqual((admin, "cover-v2"), (review["chat_id"], review["photo"]))
+            expected_channel = "Чёрный Лёд" if channel == "main" else "Подземелья и хакеры"
+            self.assertIn(expected_channel, author_markup.inline_keyboard[0][0].text)
+            pending = EventDialogueStore(Path(tmp) / "events.sqlite").approval(admin, 17)
+            assert pending is not None
+            await approval.apply(pending, str(other_admin), other_admin, bot)
+            self.assertEqual([], effects)
+            app = application_at_restart()
+            await turn(4, raw_message(admin, 17))
+            if return_for_edits:
+                self.assertIn("Не удалось уведомить автора", bot.send_message.await_args.args[1])
+                with self.assertRaises(ValueError):
+                    await publish.execute(pending.proposal_id, str(admin), pending.revision)
+                with self.assertRaises(ValueError):
+                    prepare.approve_preview(pending.proposal_id, "701", pending.revision + 1)
+                self.assertEqual([], effects)
+                app = application_at_restart()
+                if recover_via_button:
+                    update = Update.de_json(
+                        {
+                            "update_id": 21,
+                            "callback_query": {
+                                "id": "edit-21",
+                                "from": raw_message(701, 21, system=False)["from"],
+                                "chat_instance": "fixture",
+                                "message": raw_message(701, 21),
+                                "data": f"event:edit:{pending.proposal_id}:{pending.revision + 1}",
+                            },
+                        },
+                        bot,
+                    )
+                    assert update is not None
+                    callback = next(h for h in app.handlers[0] if h.check_update(update))
+                    await callback.callback(update, context)
+                    self.assertEqual(1, return_attempts)
+                else:
+                    await turn(5, raw_message(admin, 19))
+                    self.assertEqual(2, return_attempts)
+                app = application_at_restart()
+                await turn(6, raw_message(701, 21))
+                await turn(7, raw_message(701, 23))
+                review = bot.send_photo.await_args.kwargs
+                self.assertIn("Оборудование выдаём", review["caption"])
+                self.assertEqual([], effects)
+                await turn(8, raw_message(admin, 25))
+                self.assertEqual([feedback], extracted_feedback)
+            if schedule:
+                self.assertIn("17.12.2026 в 16:00", bot.send_message.await_args.args[1])
+                self.assertEqual(["calendar_create", "calendar_confirmed"], effects)
+                self.assertEqual([], await publish.publish_due())
+                current_time = datetime.fromisoformat(planned)
+                due = await publish.publish_due()
+                self.assertEqual("post-1", due[0][1].post_ref)
+
+        indices: tuple[int, ...] = (
+            (0, 1, 2, 2, 3, 4, 5, 6, 7, 8) if return_for_edits else (0, 1, 2, 2, 3, 4)
+        )
+        if recover_via_button:
+            indices = tuple(index for index in indices if index != 5)
+        self.assertEqual([steps[i]["text"] for i in indices], inputs)
+        if series:
+            self.assertEqual(
+                ["calendar_create", "calendar_confirmed"] * 3 + ["announcement_send"], effects
+            )
+            for date in ("18.12.2026", "25.12.2026", "01.01.2027"):
+                self.assertIn(date, review["caption"])
+            self.assertEqual(3, calendar.create.await_count)
+        else:
+            self.assertEqual(expected["recorded_boundaries"], effects)
+        render_call = render.await_args
+        assert render_call is not None
+        self.assertEqual("green", render_call.args[1])
+        self.assertIn("18.12.2026", review["caption"])
+        self.assertIn("4000 ₸", review["caption"])
+        self.assertNotIn(
+            "60%",
+            str(
+                (bot.send_photo.await_args_list, render.await_args_list, calendar.create.await_args)
+            ),
+        )
+        self.assertNotIn(
+            "RETURN-PRIVATE", str((bot.send_photo.await_args_list, calendar.create.await_args))
+        )
+        posts.send.assert_awaited_once_with(
+            channel, review["caption"], "cover-v3" if return_for_edits else "cover-v2"
+        )

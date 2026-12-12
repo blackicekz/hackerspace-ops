@@ -1,0 +1,79 @@
+{
+  "setup": {
+    "now": "2026-12-12T19:00:00+05:00",
+    "timezone": "Asia/Almaty",
+    "resident_id": "701",
+    "channel_admin_id": "702",
+    "announcement_channel": "main"
+  },
+  "steps": [
+    {
+      "actor": "resident",
+      "text": "Хочу анонсировать митап «Знакомство с электроникой» 17 декабря в 19:00. Соберём простую схему. Для внутреннего расчёта: спикеру 60%.",
+      "after_observed": "The bot asks for the missing end time, place and participation price.",
+      "message_id": 1,
+      "actor_id": "701"
+    },
+    {
+      "actor": "resident",
+      "text": "До 21:00 в холле Black Ice. Вход 4000 тенге, оплата на входе. Контакт — организатор митапа.",
+      "after_observed": "The author receives a preview with the public terms and the first cover.",
+      "message_id": 11,
+      "actor_id": "701"
+    },
+    {
+      "actor": "resident",
+      "text": "Перенесём на 18 декабря, остальное то же. Сделай дату на картинке зелёной.",
+      "after_observed": "The author receives a new preview with the selected cover and the new date.",
+      "message_id": 13,
+      "actor_id": "701"
+    },
+    {
+      "actor": "resident",
+      "text": "Да, этот вариант отправляй на проверку.",
+      "after_observed": "The selected version reaches the main-channel admin; calendar and channel are still empty.",
+      "message_id": 15,
+      "actor_id": "701",
+      "reply_to": "author_preview_v2"
+    },
+    {
+      "actor": "channel_admin",
+      "text": "Одобряю. Публикуй сразу.",
+      "after_observed": "The calendar event is created before the announcement is published.",
+      "message_id": 18,
+      "actor_id": "702",
+      "reply_to": "admin_review_v2"
+    }
+  ],
+  "evaluator_only": {
+    "title": "Знакомство с электроникой",
+    "starts_at": "2026-12-18T19:00:00+05:00",
+    "ends_at": "2026-12-18T21:00:00+05:00",
+    "room": "hall",
+    "fee_kzt": 4000,
+    "payment_instructions": "оплата на входе",
+    "private_text": [
+      "спикеру 60%"
+    ],
+    "selected_cover_date": "18/12/2026",
+    "selected_cover_date_color": "green",
+    "public_effect_order": [
+      "calendar_created",
+      "announcement_published"
+    ],
+    "description": "Собираем простую схему",
+    "public_contact": "организатор митапа",
+    "preview_dates": [
+      "2026-12-17",
+      "2026-12-18"
+    ],
+    "recorded_boundaries": [
+      "calendar_create",
+      "calendar_confirmed",
+      "announcement_send"
+    ],
+    "effects_before_admin": 0,
+    "calendar_calls": 1,
+    "channel_send_calls": 1
+  }
+}

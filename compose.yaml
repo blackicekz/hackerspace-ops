@@ -11,7 +11,7 @@ services:
     build:
       context: .
       target: runtime
-    env_file: .env
+    env_file: ${HACKERSPACE_ENV_FILE:-.env}
     restart: unless-stopped
     logging:
       driver: local
