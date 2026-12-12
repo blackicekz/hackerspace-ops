@@ -9,6 +9,7 @@ from hackerspace_backend.domain.event_proposal import EventProposalDraft, Public
 
 class PublicationStatus(StrEnum):
     DRAFT = "draft"
+    WITHDRAWN = "withdrawn"
     CALENDAR_PENDING = "calendar_pending"
     CALENDAR_CONFIRMED = "calendar_confirmed"
     POST_PENDING = "post_pending"

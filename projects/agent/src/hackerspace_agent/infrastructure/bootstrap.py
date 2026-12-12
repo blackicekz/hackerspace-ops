@@ -153,7 +153,7 @@ def build_application(
             CallbackQueryHandler(
                 event_approval,
                 pattern=(
-                    r"^event:(?:(author|admin|edit|change):[a-zA-Z0-9_-]{1,32}:[1-9][0-9]*"
+                    r"^event:(?:(author|admin|edit|change|withdraw):[a-zA-Z0-9_-]{1,32}:[1-9][0-9]*"
                     r"|(ma|mw|mc):[a-zA-Z0-9_-]{1,32}:[0-9a-f]{12}"
                     r"|ms:[a-zA-Z0-9_-]{1,32}:[1-9][0-9]*-[0-9]{1,2})$"
                 ),

@@ -94,10 +94,21 @@ class TelegramEventIntake:
                 target, user.id, message.chat_id, bot, text, decision
             )
             return
+        state = self._replies.get(message.chat_id, parent.message_id)
+        if state is not None and text.strip().casefold().rstrip(".!") in {
+            "отозвать заявку",
+            "отзываю заявку",
+        }:
+            await self._approve.apply(
+                EventApprovalReply("withdraw", state.proposal_id, state.revision),
+                str(user.id),
+                message.chat_id,
+                bot,
+            )
+            return
         if target is not None and await self._extract.approves(text, target.action):
             await self._approve.apply(target, str(user.id), message.chat_id, bot)
             return
-        state = self._replies.get(message.chat_id, parent.message_id)
         if state is None:
             await message.reply_text("Для одобрения ответьте на карточку или нажмите кнопку.")
             return
@@ -187,7 +198,13 @@ class TelegramEventIntake:
                             f"На проверку · {_CHANNEL_LABELS[channel]}",
                             callback_data=f"event:author:{draft.proposal_id}:{draft.revision}",
                         )
-                    ]
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            "Отозвать заявку",
+                            callback_data=f"event:withdraw:{draft.proposal_id}:{draft.revision}",
+                        )
+                    ],
                 ]
             )
         )

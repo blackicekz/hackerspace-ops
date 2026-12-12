@@ -45,6 +45,18 @@ class PrepareEvent:
         current = self._editable(proposal_id, revision)
         return self._save(current, current.draft.approve_author(actor_id, revision))
 
+    def withdraw(self, proposal_id: str, actor_id: str, revision: int) -> None:
+        current = self._editable(proposal_id, revision)
+        if actor_id != current.draft.author_id:
+            raise ValueError("only the proposal author can withdraw the draft")
+        withdrawn = replace(
+            current,
+            status=PublicationStatus.WITHDRAWN,
+            draft=replace(current.draft, author_approved=False),
+        )
+        if not self._store.save(withdrawn, expected=current):
+            raise ValueError("event proposal changed before withdrawal")
+
     def _editable(self, proposal_id: str, revision: int) -> StoredEventProposal:
         current = self._store.get(proposal_id)
         if current is None:

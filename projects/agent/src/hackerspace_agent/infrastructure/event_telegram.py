@@ -126,6 +126,10 @@ class TelegramEventApproval:
     ) -> None:
         action, proposal_id, revision = target.action, target.proposal_id, target.revision
         try:
+            if action == "withdraw":
+                self._prepare.withdraw(proposal_id, actor_id, revision)
+                await bot.send_message(chat_id, "Заявка отозвана.")
+                return
             if action == "author":
                 draft = self._prepare.approve_preview(proposal_id, actor_id, revision)
                 preview = draft.preview
@@ -157,7 +161,12 @@ class TelegramEventApproval:
 
             result = await self._publish.execute(proposal_id, actor_id, revision)
         except ValueError:
-            await bot.send_message(chat_id, "Одобрение этой карточки недоступно.")
+            text = (
+                "Эту заявку уже нельзя отозвать с этой карточки."
+                if action == "withdraw"
+                else "Одобрение этой карточки недоступно."
+            )
+            await bot.send_message(chat_id, text)
             return
 
         await bot.send_message(chat_id, _result_message(result))

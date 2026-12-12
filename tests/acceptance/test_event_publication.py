@@ -204,6 +204,9 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
     async def test_telegram_recovers_author_notice_after_scheduled_post(self) -> None:
         await self._telegram_amendment(move=False, recover_scheduled=True)
 
+    async def test_telegram_author_withdraws_and_invalidates_admin_card(self) -> None:
+        await self._telegram_amendment(move=False, withdraw=True)
+
     async def _telegram_amendment(
         self,
         *,
@@ -212,6 +215,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
         series: str | None = None,
         post_pending: bool = False,
         recover_scheduled: bool = False,
+        withdraw: bool = False,
     ) -> None:
         self.calendar.create.return_value = "calendar-1"
         self.announcements.send.return_value = None if post_pending else "post-1"
@@ -354,6 +358,24 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
 
         event_id = "series" if series is not None else "event-1"
         revision = 1 if series is not None else 2
+        if withdraw:
+            await click(703, f"event:withdraw:{event_id}:{revision}")
+            await click(701, f"event:withdraw:{event_id}:{revision - 1}")
+            current = self.store.get(event_id)
+            assert current is not None
+            self.assertEqual(PublicationStatus.DRAFT, current.status)
+
+            await click(701, f"event:withdraw:{event_id}:{revision}")
+            self.assertEqual("Заявка отозвана.", bot.send_message.await_args.args[1])
+            await click(702, f"event:admin:{event_id}:{revision}")
+            self.assertIn("недоступно", bot.send_message.await_args.args[1])
+            current = SqliteEventProposalStore(self.database).get(event_id)
+            assert current is not None
+            self.assertEqual(PublicationStatus.WITHDRAWN, current.status)
+            self.calendar.create.assert_not_awaited()
+            self.announcements.send.assert_not_awaited()
+            return
+
         await click(702, f"event:admin:{event_id}:{revision}")
         if post_pending:
             await click(702, f"event:admin:{event_id}:{revision}")
