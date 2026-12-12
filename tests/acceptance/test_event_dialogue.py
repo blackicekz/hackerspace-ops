@@ -10,7 +10,10 @@ from unittest.mock import AsyncMock, MagicMock
 from hackerspace_agent.adapters.codex_oauth import CodexOAuth
 from hackerspace_agent.adapters.event_codex import CodexEventExtractor
 from hackerspace_agent.infrastructure.bootstrap import build_application
-from hackerspace_agent.infrastructure.event_dialogue_store import EventDialogueStore
+from hackerspace_agent.infrastructure.event_dialogue_store import (
+    EventApprovalReply,
+    EventDialogueStore,
+)
 from hackerspace_agent.infrastructure.event_intake import TelegramEventIntake
 from hackerspace_agent.infrastructure.event_telegram import TelegramEventApproval
 from hackerspace_backend.adapters.event_sqlite import SqliteEventProposalStore
@@ -320,6 +323,18 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(expected_channel, author_markup.inline_keyboard[0][0].text)
             pending = EventDialogueStore(Path(tmp) / "events.sqlite").approval(admin, 17)
             assert pending is not None
+            photo_count = bot.send_photo.await_count
+            reopened = TelegramEventApproval(
+                prepare,
+                publish,
+                {"main": 702, "dnd": 703},
+                EventDialogueStore(Path(tmp) / "events.sqlite"),
+            )
+            await reopened.apply(
+                EventApprovalReply("author", pending.proposal_id, pending.revision), "701", 701, bot
+            )
+            self.assertEqual(photo_count, bot.send_photo.await_count)
+            self.assertIn("уже на проверке", bot.send_message.await_args.args[1])
             await approval.apply(pending, str(other_admin), other_admin, bot)
             self.assertEqual([], effects)
             app = application_at_restart()

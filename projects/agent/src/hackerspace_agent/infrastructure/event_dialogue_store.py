@@ -71,6 +71,15 @@ class EventDialogueStore:
             ).fetchone()
         return EventApprovalReply(*row) if row is not None else None
 
+    def approval_delivered(self, chat_id: int, target: EventApprovalReply) -> bool:
+        with closing(sqlite3.connect(self._path)) as db:
+            row = db.execute(
+                "SELECT 1 FROM event_approval_reply "
+                "WHERE chat_id = ? AND action = ? AND proposal_id = ? AND revision = ? LIMIT 1",
+                (chat_id, target.action, target.proposal_id, target.revision),
+            ).fetchone()
+        return row is not None
+
     def save_approval(self, chat_id: int, message_id: int, target: EventApprovalReply) -> None:
         with closing(sqlite3.connect(self._path)) as db, db:
             db.execute(

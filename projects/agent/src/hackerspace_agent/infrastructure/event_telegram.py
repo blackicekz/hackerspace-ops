@@ -134,28 +134,37 @@ class TelegramEventApproval:
                 draft = self._prepare.approve_preview(proposal_id, actor_id, revision)
                 preview = draft.preview
                 assert preview is not None
-                review = await bot.send_photo(
-                    chat_id=self._admin_chats[preview.channel],
-                    photo=preview.cover_ref,
-                    caption=preview.caption,
-                    parse_mode="HTML",
-                    reply_markup=InlineKeyboardMarkup(
-                        [
+                admin_chat = self._admin_chats[preview.channel]
+                review_target = EventApprovalReply("admin", proposal_id, revision)
+                if self._replies is not None and self._replies.approval_delivered(
+                    admin_chat, review_target
+                ):
+                    await bot.send_message(chat_id, "Анонс уже на проверке у админа.")
+                    return
+                try:
+                    review = await bot.send_photo(
+                        chat_id=admin_chat,
+                        photo=preview.cover_ref,
+                        caption=preview.caption,
+                        parse_mode="HTML",
+                        reply_markup=InlineKeyboardMarkup(
                             [
-                                InlineKeyboardButton(
-                                    "Одобрить и опубликовать",
-                                    callback_data=f"event:admin:{proposal_id}:{revision}",
-                                )
+                                [
+                                    InlineKeyboardButton(
+                                        "Одобрить и опубликовать",
+                                        callback_data=f"event:admin:{proposal_id}:{revision}",
+                                    )
+                                ]
                             ]
-                        ]
-                    ),
-                )
-                if self._replies is not None:
-                    self._replies.save_approval(
-                        review.chat_id,
-                        review.message_id,
-                        EventApprovalReply("admin", proposal_id, revision),
+                        ),
                     )
+                except TelegramError:
+                    await bot.send_message(
+                        chat_id, "Доставка админу не подтверждена. Нажмите «На проверку» ещё раз."
+                    )
+                    return
+                if self._replies is not None:
+                    self._replies.save_approval(review.chat_id, review.message_id, review_target)
                 await bot.send_message(chat_id, "Анонс передан на проверку.")
                 return
 
