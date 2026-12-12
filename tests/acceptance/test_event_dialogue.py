@@ -34,6 +34,11 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
     async def test_author_photo_is_used_by_renderer_and_excluded_from_model_context(self) -> None:
         await self._replay("main", 702, 703, author_photo=True, return_for_edits=True)
 
+    async def test_author_can_return_to_neutral_cover_after_review_feedback(self) -> None:
+        await self._replay(
+            "main", 702, 703, author_photo=True, return_for_edits=True, neutral_after_return=True
+        )
+
     async def test_review_card_can_be_retried_after_an_unconfirmed_send(self) -> None:
         await self._replay("main", 702, 703, retry_review=True)
 
@@ -70,6 +75,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         forwarded: bool = False,
         author_photo: bool = False,
         retry_review: bool = False,
+        neutral_after_return: bool = False,
     ) -> None:
         fixture = json.loads(Path("tests/fixtures/events/paid-meetup.json").read_text())
         steps, expected = fixture["steps"], fixture["evaluator_only"]
@@ -90,7 +96,13 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
             steps.extend(
                 [
                     {"actor_id": str(admin), "message_id": 20, "text": feedback},
-                    {"actor_id": "701", "message_id": 22, "text": "Да, добавь про оборудование."},
+                    {
+                        "actor_id": "701",
+                        "message_id": 22,
+                        "text": "Убери фото"
+                        if neutral_after_return
+                        else "Да, добавь про оборудование.",
+                    },
                     {"actor_id": "701", "message_id": 24, "text": "Одобряю новую версию."},
                     {"actor_id": str(admin), "message_id": 26, "text": "Публикуй сразу."},
                 ]
@@ -136,7 +148,11 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         extra = (
             (
                 *((decision,) if not recover_via_button else ()),
-                selected | {"description": "Оборудование выдаём на месте."},
+                *(
+                    ()
+                    if neutral_after_return
+                    else (selected | {"description": "Оборудование выдаём на месте."},)
+                ),
                 {"approve": True},
                 {"action": "publish_now", "publish_at": None},
             )
@@ -387,10 +403,13 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
                 await turn(6, raw_message(701, 21))
                 await turn(7, raw_message(701, 23))
                 review = bot.send_photo.await_args.kwargs
-                self.assertIn("Оборудование выдаём", review["caption"])
+                self.assertIn(
+                    expected["description"] if neutral_after_return else "Оборудование выдаём",
+                    review["caption"],
+                )
                 self.assertEqual([], effects)
                 await turn(8, raw_message(admin, 25))
-                self.assertEqual([feedback], extracted_feedback)
+                self.assertEqual([] if neutral_after_return else [feedback], extracted_feedback)
             if schedule:
                 self.assertIn("17.12.2026 в 16:00", bot.send_message.await_args.args[1])
                 self.assertEqual(["calendar_create", "calendar_confirmed"], effects)
@@ -404,6 +423,8 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         )
         if author_photo:
             indices = (0, 1, 2, 3, 4, 5, 6, 7, 8)
+        if neutral_after_return:
+            indices = tuple(index for index in indices if index != 6)
         if recover_via_button:
             indices = tuple(index for index in indices if index != 5)
         self.assertEqual([steps[i]["text"] for i in indices], inputs)
@@ -420,9 +441,11 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         assert render_call is not None
         self.assertEqual("green", render_call.args[1])
         if author_photo:
-            self.assertEqual(b"author-photo", render_call.args[2])
+            self.assertEqual(None if neutral_after_return else b"author-photo", render_call.args[2])
             self.assertEqual(
-                ["synthetic-cover", "synthetic-cover"],
+                ["synthetic-cover"]
+                if neutral_after_return
+                else ["synthetic-cover", "synthetic-cover"],
                 [call.args[0] for call in bot.get_file.await_args_list],
             )
         self.assertIn("18.12.2026", review["caption"])

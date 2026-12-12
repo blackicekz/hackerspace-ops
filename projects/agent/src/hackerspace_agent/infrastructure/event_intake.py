@@ -106,10 +106,16 @@ class TelegramEventIntake:
                 bot,
             )
             return
+        neutral_cover = (
+            state is not None
+            and not message.photo
+            and text.strip().casefold().rstrip(".!") in {"убери фото", "нейтральная обложка"}
+        )
         if (
             target is not None
             and text.strip()
             and not message.photo
+            and not neutral_cover
             and await self._extract.approves(text, target.action)
         ):
             await self._approve.apply(target, str(user.id), message.chat_id, bot)
@@ -130,6 +136,11 @@ class TelegramEventIntake:
             latest = self._replies.draft_fields(state.proposal_id, state.revision)
             if latest:
                 state = IntakeDraft(state.proposal_id, state.revision, latest)
+        if neutral_cover:
+            fields = dict(state.fields)
+            fields.pop("cover_photo_id", None)
+            state = IntakeDraft(state.proposal_id, state.revision, fields)
+            text = ""
         await self._advance(message, bot, text, state)
 
     async def _advance(self, message: Message, bot: Bot, text: str, state: IntakeDraft) -> None:

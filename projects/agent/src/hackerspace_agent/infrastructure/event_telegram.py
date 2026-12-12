@@ -313,6 +313,7 @@ class TelegramEventApproval:
             "payment_instructions": event.payment_instructions,
             "fee_kzt": event.fee_kzt,
             "participation": event.participation.value,
+            "weekly_count": event.weekly_count,
             "cover_date_color": replies.draft_fields(draft.proposal_id, draft.revision - 1).get(
                 "cover_date_color"
             ),
