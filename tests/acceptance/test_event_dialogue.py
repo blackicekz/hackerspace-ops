@@ -34,6 +34,9 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
     async def test_author_photo_is_used_by_renderer_and_excluded_from_model_context(self) -> None:
         await self._replay("main", 702, 703, author_photo=True, return_for_edits=True)
 
+    async def test_review_card_can_be_retried_after_an_unconfirmed_send(self) -> None:
+        await self._replay("main", 702, 703, retry_review=True)
+
     async def test_retargeted_announcement_goes_to_the_dnd_admin_and_channel(self) -> None:
         await self._replay("dnd", 703, 702)
 
@@ -66,6 +69,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         live: bool = False,
         forwarded: bool = False,
         author_photo: bool = False,
+        retry_review: bool = False,
     ) -> None:
         fixture = json.loads(Path("tests/fixtures/events/paid-meetup.json").read_text())
         steps, expected = fixture["steps"], fixture["evaluator_only"]
@@ -235,6 +239,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         bot.send_photo.side_effect = [
             preview(12, "cover-v1"),
             preview(14, "cover-v2"),
+            *((NetworkError("fixture"),) if retry_review else ()),
             MagicMock(chat_id=admin, message_id=17),
         ]
         if return_for_edits:
@@ -317,6 +322,16 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
             await turn(2, raw_message(701, 12) | {"reply_markup": first_markup.to_dict()})
             author_markup = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"]
             await turn(3, raw_message(701, 14) | {"reply_markup": author_markup.to_dict()})
+            if retry_review:
+                self.assertIn(
+                    "Доставка админу не подтверждена", bot.send_message.await_args.args[1]
+                )
+                self.assertEqual([], effects)
+                replies = EventDialogueStore(Path(tmp) / "events.sqlite")
+                target = replies.approval(701, 14)
+                assert target is not None
+                reopened = TelegramEventApproval(prepare, publish, {"main": 702}, replies)
+                await reopened.apply(target, "701", 701, bot)
             review = bot.send_photo.await_args.kwargs
             self.assertEqual((admin, "cover-v2"), (review["chat_id"], review["photo"]))
             expected_channel = "Чёрный Лёд" if channel == "main" else "Подземелья и хакеры"
