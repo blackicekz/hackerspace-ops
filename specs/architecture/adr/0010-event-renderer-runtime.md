@@ -2,8 +2,10 @@
 
 Status: proposed
 
-Use a dedicated `events-runtime` target for the event publication bot. It extends the Python
-runtime with Node, Debian Chromium, and the extracted neutral Black Ice template. The Python
+Use a dedicated `events-runtime` target for the event publication bot. It shares the standard
+Python system base and adds Node, Debian Chromium, and the extracted neutral Black Ice template.
+Install Chromium and the locked Node dependencies before copying Python application sources so
+application edits reuse those layers. The Python
 adapter passes approved public facts as JSON and receives PNG bytes from the local CLI.
 
 The layout compiler, its dependency lock and the neutral template are versioned in the repository
