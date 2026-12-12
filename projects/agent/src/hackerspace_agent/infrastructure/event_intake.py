@@ -10,6 +10,7 @@ from telegram import Bot, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 
 from hackerspace_agent.adapters.event_codex import CodexEventExtractor
 from hackerspace_agent.budget_loop import Json
+from hackerspace_agent.infrastructure.event_caption import fits_photo_caption
 from hackerspace_agent.infrastructure.event_dialogue_store import (
     EventApprovalReply,
     EventDialogueStore,
@@ -199,13 +200,25 @@ class TelegramEventIntake:
         if event.starts_at <= self._clock():
             await message.reply_text("Событие уже началось. Обратитесь к админу.")
             return
+        caption = _caption(event)
+        if not fits_photo_caption(caption):
+            sent = await message.reply_text(
+                "Подпись не помещается под фото. "
+                "Ответьте на это сообщение с более коротким описанием.",
+                reply_markup=ForceReply(selective=True),
+            )
+            self._replies.save(
+                sent.chat_id,
+                sent.message_id,
+                IntakeDraft(state.proposal_id, state.revision, continuation),
+            )
+            return
         color = fields.get("cover_date_color")
         photo = None
         if isinstance(cover_photo, str):
             attachment = await bot.get_file(cover_photo)
             photo = bytes(await attachment.download_as_bytearray())
         image = await self._render(event, color if isinstance(color, str) else None, photo)
-        caption = _caption(event)
         first = await bot.send_photo(
             chat_id=message.chat_id, photo=image, caption=caption, parse_mode="HTML"
         )

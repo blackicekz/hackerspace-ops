@@ -28,6 +28,9 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
     async def test_meetup_dialogue_through_telegram_with_scripted_boundaries(self) -> None:
         await self._replay("main", 702, 703)
 
+    async def test_long_caption_keeps_draft_and_allows_shortened_preview(self) -> None:
+        await self._replay("main", 702, 703, long_caption=True)
+
     async def test_event_command_starts_from_forwarded_description(self) -> None:
         await self._replay("main", 702, 703, forwarded=True)
 
@@ -76,6 +79,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         author_photo: bool = False,
         retry_review: bool = False,
         neutral_after_return: bool = False,
+        long_caption: bool = False,
     ) -> None:
         fixture = json.loads(Path("tests/fixtures/events/paid-meetup.json").read_text())
         steps, expected = fixture["steps"], fixture["evaluator_only"]
@@ -162,6 +166,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         responses = iter(
             (
                 first,
+                *((complete | {"description": "А" * 1025},) if long_caption else ()),
                 complete,
                 *(({"approve": False},) if not author_photo else ()),
                 selected,
@@ -332,7 +337,15 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
             await turn(0)
             self.assertIn("окончание", bot.send_message.await_args.kwargs["text"])
             app = application_at_restart()
+            if long_caption:
+                bot.send_message.return_value = MagicMock(chat_id=701, message_id=11)
             await turn(1, raw_message(701, 10))
+            if long_caption:
+                self.assertIn("Подпись не помещается", bot.send_message.await_args.kwargs["text"])
+                self.assertEqual([], effects)
+                bot.send_photo.assert_not_awaited()
+                app = application_at_restart()
+                await turn(1, raw_message(701, 11))
             app = application_at_restart()
             first_markup = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"]
             await turn(2, raw_message(701, 12) | {"reply_markup": first_markup.to_dict()})
@@ -427,6 +440,8 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
             indices = tuple(index for index in indices if index != 6)
         if recover_via_button:
             indices = tuple(index for index in indices if index != 5)
+        if long_caption:
+            indices = (0, 1, *indices[1:])
         self.assertEqual([steps[i]["text"] for i in indices], inputs)
         if series:
             self.assertEqual(

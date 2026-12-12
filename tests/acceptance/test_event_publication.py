@@ -758,7 +758,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
         prepare.approve_author(package, "701")
         calendar = AsyncMock()
         calendar.apply.return_value = True
-        calendar.reconcile.return_value = True
+        calendar.reconcile.return_value = False
         channel = AsyncMock()
         channel.mark.side_effect = [False, True]
         channel.send_notice.return_value = "notice-2"
@@ -777,6 +777,9 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
         )
         channel.send_notice.assert_not_awaited()
 
+        channel.mark.assert_not_awaited()
+        calendar.reconcile.return_value = True
+        await apply.execute("series", "move-second", "702")
         result = await apply.execute("series", "move-second", "702")
         calendar.apply.assert_awaited_once_with("two", package, old)
         self.assertEqual(PublicationStatus.PUBLISHED, result.status)

@@ -2,8 +2,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import datetime
-from html import escape, unescape
-from re import sub
+from html import escape
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -17,6 +16,7 @@ from telegram import Bot, CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from telegram.error import TelegramError
 
 from hackerspace_agent.adapters.event_codex import CodexEventExtractor
+from hackerspace_agent.infrastructure.event_caption import fits_photo_caption
 from hackerspace_agent.infrastructure.event_dialogue_store import (
     EventApprovalReply,
     EventDialogueStore,
@@ -331,7 +331,7 @@ class TelegramEventAmendments:
                 caption = self._caption(changed)
                 cover_ref = original.cover_ref
                 if current.post_ref is None and occurrence is None:
-                    if not _fits_caption(caption):
+                    if not fits_photo_caption(caption):
                         raise ValueError("updated caption exceeds the Telegram limit")
                     image = await self._render_cover(bot, current, changed)
                     photo = await bot.send_photo(
@@ -346,9 +346,9 @@ class TelegramEventAmendments:
                 marked_label = marker if occurrence is None else f"{marker}: {_when(event)}"
                 stamp = f"<b>{escape(marked_label)}</b>"
                 marked_caption = f"{stamp}\n\n{original.caption}"
-                if not _fits_caption(marked_caption):
+                if not fits_photo_caption(marked_caption):
                     marked_caption = f"{stamp}\n\n{escape(event.title)}"
-                if not _fits_caption(marked_caption):
+                if not fits_photo_caption(marked_caption):
                     raise ValueError("marked caption exceeds the Telegram limit")
                 notice = f"{marker}: «{event.title}». Было: {_when(event)}."
                 if replacement is not None:
@@ -524,7 +524,7 @@ class TelegramEventAmendments:
         )
         schedule_block = f"<b>Расписание серии</b>\n{escape(schedule)}"
         caption = f"{self._caption(first)}\n\n{schedule_block}"
-        if not _fits_caption(caption):
+        if not fits_photo_caption(caption):
             brief = [
                 f"<b>{escape(first.title)}</b>",
                 schedule_block,
@@ -533,7 +533,7 @@ class TelegramEventAmendments:
             if first.public_contact:
                 brief.append(escape(first.public_contact))
             caption = "\n\n".join(brief)
-        if not _fits_caption(caption):
+        if not fits_photo_caption(caption):
             raise ValueError("updated series caption exceeds the Telegram limit")
         image = await self._render_cover(bot, current, first)
         photo = await bot.send_photo(chat, image)
@@ -631,11 +631,6 @@ class TelegramEventAmendments:
                 f"{role}:{package.amendment_id}", package.event_id, package.base_revision
             ),
         )
-
-
-def _fits_caption(caption: str) -> bool:
-    visible = unescape(sub(r"<[^>]*>", "", caption))
-    return len(visible.encode("utf-16-le")) <= 2048
 
 
 def _draft_meeting(current: StoredEventProposal) -> PublicEvent | None:

@@ -130,7 +130,14 @@ class ApplyEventAmendment:
         original = current.draft.preview
         assert original is not None and current.post_ref is not None
         assert package.original_post_caption is not None and package.notice is not None
+        _, selected, reference = current.selected_event(package.occurrence_index)
+        assert reference is not None
         if not current.amendment_original_marked:
+            if not await self._calendar.reconcile(reference, package, selected):
+                return self._get(package.event_id)
+            latest = self._get(package.event_id)
+            if latest != current or self._started(current, package):
+                return latest
             if not await writer.mark(
                 original.channel, current.post_ref, package.original_post_caption
             ):
@@ -139,8 +146,6 @@ class ApplyEventAmendment:
             if not self._store.save(marked, expected=current):
                 return self._get(package.event_id)
             current = marked
-        _, selected, reference = current.selected_event(package.occurrence_index)
-        assert reference is not None
         if not await self._calendar.reconcile(reference, package, selected):
             return self._get(package.event_id)
         if self._started(current, package):
