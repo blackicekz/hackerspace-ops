@@ -1,5 +1,7 @@
 import asyncio
 import json
+from base64 import b64encode
+from io import BytesIO
 from pathlib import Path
 from subprocess import DEVNULL, run
 from tempfile import TemporaryDirectory
@@ -7,6 +9,7 @@ from threading import Lock
 from zoneinfo import ZoneInfo
 
 from hackerspace_backend.domain.event_proposal import Participation, PublicEvent
+from PIL import Image
 
 _ALMATY = ZoneInfo("Asia/Almaty")
 _RENDER_LOCK = Lock()
@@ -17,10 +20,12 @@ class EventPosterRenderer:
     def __init__(self, cli_path: Path) -> None:
         self._cli_path = cli_path.resolve()
 
-    async def __call__(self, event: PublicEvent, date_color: str | None) -> bytes:
-        return await asyncio.to_thread(self._render, event, date_color)
+    async def __call__(
+        self, event: PublicEvent, date_color: str | None, photo: bytes | None = None
+    ) -> bytes:
+        return await asyncio.to_thread(self._render, event, date_color, photo)
 
-    def _render(self, event: PublicEvent, date_color: str | None) -> bytes:
+    def _render(self, event: PublicEvent, date_color: str | None, photo: bytes | None) -> bytes:
         start = event.starts_at.astimezone(_ALMATY)
         end = event.ends_at.astimezone(_ALMATY)
         date = f"{start:%d/%m/%Y}"
@@ -43,6 +48,14 @@ class EventPosterRenderer:
             "Адрес": event.venue,
             "Цвет даты": date_color or "white",
         }
+        if photo is not None:
+            with Image.open(BytesIO(photo), formats=["JPEG", "PNG", "WEBP"]) as source:
+                source.thumbnail((1500, 1100))
+                with BytesIO() as output:
+                    source.convert("RGB").save(output, "JPEG", quality=87)
+                    config["Фото афиши"] = "data:image/jpeg;base64," + b64encode(
+                        output.getvalue()
+                    ).decode("ascii")
         with TemporaryDirectory(prefix="blackice-event-poster-") as directory:
             draft = Path(directory) / "event.json"
             poster = Path(directory) / "event.png"

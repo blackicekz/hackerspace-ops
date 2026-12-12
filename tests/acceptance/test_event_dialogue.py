@@ -28,6 +28,9 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
     async def test_event_command_starts_from_forwarded_description(self) -> None:
         await self._replay("main", 702, 703, forwarded=True)
 
+    async def test_author_photo_is_used_by_renderer_and_excluded_from_model_context(self) -> None:
+        await self._replay("main", 702, 703, author_photo=True, return_for_edits=True)
+
     async def test_retargeted_announcement_goes_to_the_dnd_admin_and_channel(self) -> None:
         await self._replay("dnd", 703, 702)
 
@@ -59,6 +62,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         series: bool = False,
         live: bool = False,
         forwarded: bool = False,
+        author_photo: bool = False,
     ) -> None:
         fixture = json.loads(Path("tests/fixtures/events/paid-meetup.json").read_text())
         steps, expected = fixture["steps"], fixture["evaluator_only"]
@@ -136,7 +140,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
             (
                 first,
                 complete,
-                {"approve": False},
+                *(({"approve": False},) if not author_photo else ()),
                 selected,
                 {"approve": True},
                 decision,
@@ -159,6 +163,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         def respond(payload: dict[str, Any]) -> dict[str, Any]:
             source = json.loads(payload["input"][0]["content"][0]["text"])
             inputs.append(source["message"])
+            self.assertNotIn("synthetic-cover", str(source))
             if reason := source.get("current_draft", {}).get("review_feedback"):
                 extracted_feedback.append(reason)
             if oauth is not None:
@@ -176,6 +181,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
 
         bot = AsyncMock()
         bot.defaults.tzinfo = None
+        bot.get_file.return_value.download_as_bytearray.return_value = bytearray(b"author-photo")
         bot.username = "fixture_bot"
         bot.get_chat_member.return_value = MagicMock(status="member")
         bot.send_message.return_value = MagicMock(chat_id=701, message_id=10)
@@ -284,6 +290,16 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
                     message["entities"] = [{"type": "bot_command", "offset": 0, "length": 6}]
                 if parent is not None:
                     message["reply_to_message"] = parent
+                if author_photo and index == 2:
+                    message["caption"] = message.pop("text")
+                    message["photo"] = [
+                        {
+                            "file_id": "synthetic-cover",
+                            "file_unique_id": "unique-cover",
+                            "width": 40,
+                            "height": 20,
+                        }
+                    ]
                 update = Update.de_json({"update_id": index, "message": message}, bot)
                 assert update is not None
                 handler = next(h for h in app.handlers[0] if h.check_update(update))
@@ -356,6 +372,8 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         indices: tuple[int, ...] = (
             (0, 1, 2, 2, 3, 4, 5, 6, 7, 8) if return_for_edits else (0, 1, 2, 2, 3, 4)
         )
+        if author_photo:
+            indices = (0, 1, 2, 3, 4, 5, 6, 7, 8)
         if recover_via_button:
             indices = tuple(index for index in indices if index != 5)
         self.assertEqual([steps[i]["text"] for i in indices], inputs)
@@ -371,6 +389,12 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         render_call = render.await_args
         assert render_call is not None
         self.assertEqual("green", render_call.args[1])
+        if author_photo:
+            self.assertEqual(b"author-photo", render_call.args[2])
+            self.assertEqual(
+                ["synthetic-cover", "synthetic-cover"],
+                [call.args[0] for call in bot.get_file.await_args_list],
+            )
         self.assertIn("18.12.2026", review["caption"])
         self.assertIn("4000 ₸", review["caption"])
         self.assertNotIn(

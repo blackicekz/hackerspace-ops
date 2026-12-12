@@ -13,5 +13,5 @@ The renderer writes per-call HTML in a temporary directory, resolves relative te
 
 For a local image smoke test, build with
 `docker build --target events-runtime -t blackice-event-runtime:local .` and run
-`./scripts/event-poster-smoke`. The test renders three synthetic previews with network access
-disabled and prints the output directory for visual review. The date-only pair uses the same color. A third preview covers a multi-day event.
+`./scripts/event-poster-smoke`. The test renders four synthetic previews with network access
+disabled and prints the output directory for visual review. The date-only pair uses the same color. A third preview covers a multi-day event and a fourth uses a synthetic author photo.

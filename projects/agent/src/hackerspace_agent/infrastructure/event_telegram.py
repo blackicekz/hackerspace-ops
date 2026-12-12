@@ -307,6 +307,9 @@ class TelegramEventApproval:
             "cover_date_color": replies.draft_fields(draft.proposal_id, draft.revision - 1).get(
                 "cover_date_color"
             ),
+            "cover_photo_id": replies.draft_fields(draft.proposal_id, draft.revision - 1).get(
+                "cover_photo_id"
+            ),
             "review_feedback": feedback,
         }
         latest = replies.draft_fields(draft.proposal_id, draft.revision)

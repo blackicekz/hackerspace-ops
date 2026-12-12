@@ -13,7 +13,10 @@ import asyncio
 import struct
 from dataclasses import replace
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
+
+from PIL import Image
 
 from hackerspace_agent.infrastructure.event_poster import EventPosterRenderer
 from hackerspace_backend.domain.event_proposal import PublicEvent
@@ -58,6 +61,12 @@ async def main() -> None:
         assert struct.unpack(">II", image[16:24]) == (1914, 1402)
         Path(f"/output/event-{index}.png").write_bytes(image)
     assert Path("/output/event-1.png").read_bytes() != Path("/output/event-2.png").read_bytes()
+    with BytesIO() as photo:
+        Image.new("RGB", (100, 80), (63, 174, 124)).save(photo, "JPEG")
+        image = await renderer(event, "green", photo.getvalue())
+    assert struct.unpack(">II", image[16:24]) == (1914, 1402)
+    assert image != Path("/output/event-1.png").read_bytes()
+    Path("/output/event-4.png").write_bytes(image)
 
 asyncio.run(main())
 PY

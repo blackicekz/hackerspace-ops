@@ -35,7 +35,7 @@ class TelegramEventIntake:
         prepare: PrepareEvent,
         approve: TelegramEventApproval,
         extract: CodexEventExtractor,
-        render: Callable[[PublicEvent, str | None], Awaitable[bytes]],
+        render: Callable[[PublicEvent, str | None, bytes | None], Awaitable[bytes]],
         resident_chat_id: int,
         clock: Callable[[], datetime],
         replies: EventDialogueStore,
@@ -106,7 +106,12 @@ class TelegramEventIntake:
                 bot,
             )
             return
-        if target is not None and await self._extract.approves(text, target.action):
+        if (
+            target is not None
+            and text.strip()
+            and not message.photo
+            and await self._extract.approves(text, target.action)
+        ):
             await self._approve.apply(target, str(user.id), message.chat_id, bot)
             return
         if state is None:
@@ -130,16 +135,26 @@ class TelegramEventIntake:
     async def _advance(self, message: Message, bot: Bot, text: str, state: IntakeDraft) -> None:
         user = message.from_user
         assert user is not None
+        previous = {key: value for key, value in state.fields.items() if key != "cover_photo_id"}
         fields = (
             await self._extract.extract(
-                text, state.fields, self._clock().astimezone(_ALMATY).isoformat()
+                text, previous, self._clock().astimezone(_ALMATY).isoformat()
             )
             if text.strip()
-            else {}
+            else previous
         )
-        continuation = fields
+        cover_photo = state.fields.get("cover_photo_id")
+        if message.photo:
+            cover_photo = message.photo[-1].file_id
+        elif self._approval_target(message) is None and state.revision == 0:
+            parent = message.reply_to_message
+            if parent is not None and parent.photo:
+                cover_photo = parent.photo[-1].file_id
+        continuation = dict(fields)
         if feedback := state.fields.get("review_feedback"):
-            continuation = {**fields, "review_feedback": feedback}
+            continuation["review_feedback"] = feedback
+        if isinstance(cover_photo, str):
+            continuation["cover_photo_id"] = cover_photo
         missing = _missing_fields(fields)
         channel = fields.get("channel")
         if isinstance(channel, str) and channel not in self._channels:
@@ -174,7 +189,11 @@ class TelegramEventIntake:
             await message.reply_text("Событие уже началось. Обратитесь к админу.")
             return
         color = fields.get("cover_date_color")
-        image = await self._render(event, color if isinstance(color, str) else None)
+        photo = None
+        if isinstance(cover_photo, str):
+            attachment = await bot.get_file(cover_photo)
+            photo = bytes(await attachment.download_as_bytearray())
+        image = await self._render(event, color if isinstance(color, str) else None, photo)
         caption = _caption(event)
         first = await bot.send_photo(
             chat_id=message.chat_id, photo=image, caption=caption, parse_mode="HTML"
@@ -209,7 +228,9 @@ class TelegramEventIntake:
             )
         )
         self._replies.save(
-            first.chat_id, first.message_id, IntakeDraft(draft.proposal_id, draft.revision, fields)
+            first.chat_id,
+            first.message_id,
+            IntakeDraft(draft.proposal_id, draft.revision, continuation),
         )
 
 

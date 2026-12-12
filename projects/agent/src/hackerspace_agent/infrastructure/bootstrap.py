@@ -184,7 +184,7 @@ def build_application(
         application.add_handler(
             MessageHandler(
                 filters.ChatType.PRIVATE
-                & (filters.TEXT | filters.CaptionRegex(r"."))
+                & (filters.TEXT | filters.PHOTO | filters.CaptionRegex(r"."))
                 & ~filters.COMMAND
                 & EventReplyFilter(),
                 reply_event,
