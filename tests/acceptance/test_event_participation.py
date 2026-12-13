@@ -18,6 +18,8 @@ class EventParticipationTest(unittest.IsolatedAsyncioTestCase):
             "title": "Митап",
             "description": "Собираем схему",
             "starts_at": "2026-12-18T19:00:00+05:00",
+            "start_local_time": "19:00",
+            "end_local_time": None,
             "ends_at": "2026-12-18T21:00:00+05:00",
             "venue": "Холл",
             "venue_code": "hall",

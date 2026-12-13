@@ -10,6 +10,8 @@ _EVENT_TEXT_FIELDS = (
     "description",
     "starts_at",
     "ends_at",
+    "start_local_time",
+    "end_local_time",
     "venue",
     "public_contact",
     "payment_instructions",
@@ -33,6 +35,9 @@ _INSTRUCTIONS = (
     "Exclude internal remarks from public fields. Interpret dates relative to the local time in "
     "Asia/Almaty, and return ISO 8601 timestamps with offsets. For an unclear or missing "
     "value return null and include the field name in missing if needed to publish. "
+    "Preserve known local clock times in start_local_time and end_local_time as HH:MM, "
+    "even if the calendar date is unresolved. When the author supplies just a date, "
+    "combine it with those existing times to populate starts_at and ends_at. "
     "Set venue_code: hall (холл), meetup-room (митапхана), dnd-room (дндшная), "
     "museum (музей), kitchen (кухня), snack-bar (закусочная), whole-space (весь спейс), "
     "or off-site (outside the hackerspace). If unclear, ask and leave it null. "
