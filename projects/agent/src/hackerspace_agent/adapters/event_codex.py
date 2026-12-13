@@ -85,7 +85,9 @@ class CodexEventExtractor:
             "event_approval",
             {"approve": {"type": "boolean"}},
             "Determine whether this Telegram reply explicitly approves the exact preview it "
-            "replies to. For an admin, approve only immediate publication. Return false for "
+            "replies to. For the author, explicit permission to send this preview to the "
+            "admin for review is approval. Example: «Да, этот вариант отправляй на проверку». "
+            "For an admin, approve only immediate publication. Return false for "
             "edits, conditional approvals, scheduling requests, or ambiguous statements.",
         )
         return result["approve"] is True
