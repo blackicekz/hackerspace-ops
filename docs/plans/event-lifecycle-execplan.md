@@ -106,7 +106,8 @@ Record questions here while work continues. Decisions apply only after confirmat
 
 | Question | Affected slice | Working assumption or next evidence |
 | --- | --- | --- |
-| Which real admin IDs, testing calendar and private channel IDs should be used? | Staging and rollout | Use synthetic identities and fake external services for local work. |
+| How will staging receive real Telegram updates? | Staging intake | Both test channels and the test Calendar have passed live delivery with the staging approver supplied by the operator. Use a dedicated test bot or an explicitly approved window with one polling instance. Run the author and approver dialogue before rollout. |
+| Which production calendar, channel mappings and approvers are approved for the pilot? | Production rollout | Record the operator-approved mappings and the pilot event before activation. |
 | How should the extracted renderer and browser be packaged for the hosted runtime? | A, deployment | Use the proposed events-runtime image and Compose override in ADR 0010. The local Linux renderer probe passes. Verify the assembled image on the deploy host before rollout. |
 | Which optional branded poster assets are approved for use? | Poster variants | The neutral default uses original CSS, a text wordmark and system DejaVu fonts. Confirm provenance separately before adding optional legacy artwork or fonts. |
 | Which public poster should be used when no speaker image is supplied? | A | The meetup template uses a historical example portrait. Use a neutral template or an explicitly provided image rather than inheriting the example portrait. Validate any default against the public preview. |
@@ -124,6 +125,8 @@ Record questions here while work continues. Decisions apply only after confirmat
 | Which future-series changes, published field edits and manual entries are supported? | Later event slices | Keep these outside slice A. Use one-occurrence examples for the first recurrence acceptance checks. |
 
 ## Execution checkpoint
+
+- Local verification without bot polling (2026-12-14, code at `83bec94`). `docker compose run --build --rm -T app check` passed formatting, lint and type checking for 97 files. Of 159 tests, 154 passed and five opt-in model tests were skipped. The scripted Telegram replays cover submission, preview revision, return for edits, channel routing, scheduling and publication. The separate offline smoke run rendered four 1914 × 1402 PNGs and checked the date-only and supplied-photo changes. This run used no live Telegram updates. A separate opt-in run of `test_live_codex_public_projection_for_synthetic_meetup` passed against live Codex OAuth with the synthetic event fixture and simulated Telegram, Calendar and poster adapters. A separate `docker compose config` check with synthetic values combined the base, budget, Sheets and events files. It verified separate image targets for the bot and exporter, their shared project-scoped storage, and the OAuth, Calendar and Sheets mounts. No service was started for the configuration check.
 
 - Current evidence: product lifecycle and review artifacts exist on the design branch. Existing `CreateEvent` and conversational ingestion tests cover direct event creation from title and time. They do not cover author or admin approval. Preserve those entry points while adding the approved publication path.
 - Prototype input and oracle: [paid-meetup fixture](../../tests/fixtures/events/paid-meetup.json). It captures missing fields, a revised date and second cover, public projection, both approvals and calendar-before-post order.
