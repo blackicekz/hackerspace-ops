@@ -408,11 +408,17 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
                 extracted_feedback.append(reason)
             if oauth is not None:
                 return oauth.respond(payload)
-            return {
-                "output": [
-                    {"content": [{"type": "output_text", "text": json.dumps(next(responses))}]}
-                ]
-            }
+            result = next(responses)
+            if payload["text"]["format"]["name"] == "event_revision":
+                current = source["current_draft"]
+                result = result | {
+                    "changed_fields": [
+                        key
+                        for key, value in result.items()
+                        if key != "missing" and value != current.get(key)
+                    ]
+                }
+            return {"output": [{"content": [{"type": "output_text", "text": json.dumps(result)}]}]}
 
         current_time = datetime.fromisoformat(fixture["setup"]["now"])
 
