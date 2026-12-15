@@ -1,0 +1,73 @@
+#!/bin/sh
+set -eu
+
+image=${1:-blackice-event-runtime:local}
+output=${2:-$(mktemp -d "${TMPDIR:-/tmp}/blackice-event-smoke.XXXXXX")}
+
+mkdir -p "$output"
+output=$(cd "$output" && pwd -P)
+
+docker run --rm -i --network none --read-only --tmpfs /tmp -e HOME=/tmp \
+    -v "$output:/output" --entrypoint python "$image" - <<'PY'
+import asyncio
+import struct
+from dataclasses import replace
+from datetime import datetime
+from io import BytesIO
+from pathlib import Path
+
+from PIL import Image
+
+from hackerspace_agent.infrastructure.event_poster import EventPosterRenderer
+from hackerspace_backend.domain.event_proposal import PublicEvent
+
+event = PublicEvent(
+    title="Знакомство с электроникой",
+    description="Собираем простую схему",
+    starts_at=datetime.fromisoformat("2026-12-18T19:00:00+05:00"),
+    ends_at=datetime.fromisoformat("2026-12-18T21:00:00+05:00"),
+    venue="Холл Black Ice",
+    fee_kzt=4000,
+    payment_instructions="на входе",
+    venue_code="hall",
+)
+renderer = EventPosterRenderer(
+    Path("/opt/blackice-poster/poster-generator/local-generate.js")
+)
+
+async def main() -> None:
+    for index, facts, color in (
+        (1, event, "green"),
+        (
+            2,
+            replace(
+                event,
+                starts_at=event.starts_at.replace(day=19),
+                ends_at=event.ends_at.replace(day=19),
+            ),
+            "green",
+        ),
+        (
+            3,
+            replace(
+                event,
+                starts_at=event.starts_at.replace(day=19),
+                ends_at=event.ends_at.replace(day=20),
+            ),
+            "white",
+        ),
+    ):
+        image = await renderer(facts, color)
+        assert struct.unpack(">II", image[16:24]) == (1914, 1402)
+        Path(f"/output/event-{index}.png").write_bytes(image)
+    assert Path("/output/event-1.png").read_bytes() != Path("/output/event-2.png").read_bytes()
+    with BytesIO() as photo:
+        Image.new("RGB", (100, 80), (63, 174, 124)).save(photo, "JPEG")
+        image = await renderer(event, "green", photo.getvalue())
+    assert struct.unpack(">II", image[16:24]) == (1914, 1402)
+    assert image != Path("/output/event-1.png").read_bytes()
+    Path("/output/event-4.png").write_bytes(image)
+
+asyncio.run(main())
+PY
+printf 'Rendered previews: %s\n' "$output"

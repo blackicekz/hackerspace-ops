@@ -12,10 +12,11 @@ concurrency:
 
 env:
   DEPLOY_DIR: /opt/hackerspace-ops
+  EVENT_PUBLICATION_ENABLED: ${{ vars.EVENT_PUBLICATION_ENABLED || '0' }}
 
 jobs:
   deploy:
-    runs-on: self-hosted
+    runs-on: [self-hosted, linux]
     steps:
       - name: Sync code into deploy directory
         run: |
@@ -26,14 +27,140 @@ jobs:
           git -C "$DEPLOY_DIR" fetch --prune origin
           git -C "$DEPLOY_DIR" checkout --force --detach "$GITHUB_SHA"
           git -C "$DEPLOY_DIR" clean -ffd
+          git -C "$DEPLOY_DIR" rev-parse --verify HEAD
 
-      - name: Provide operator-managed .env
-        run: install -m 600 /opt/github-actions-runner/secrets/hackerspace-ops.env "$DEPLOY_DIR/.env"
+      - name: Install deployment credentials
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON }}
+          EVENT_MAIN_ADMIN_ID: ${{ vars.EVENT_MAIN_ADMIN_ID }}
+          EVENT_DND_ADMIN_ID: ${{ vars.EVENT_DND_ADMIN_ID }}
+          EVENT_MAIN_CHANNEL_ID: ${{ vars.EVENT_MAIN_CHANNEL_ID }}
+          EVENT_DND_CHANNEL_ID: ${{ vars.EVENT_DND_CHANNEL_ID }}
+          EVENT_CALENDAR_ID: ${{ vars.EVENT_CALENDAR_ID }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import tempfile
+          from pathlib import Path
+
+          def replace_private(path, content):
+              with tempfile.NamedTemporaryFile(
+                  mode="w", encoding="utf-8", dir=path.parent, delete=False
+              ) as staged:
+                  temporary_path = Path(staged.name)
+                  try:
+                      staged.write(content)
+                      staged.close()
+                      temporary_path.replace(path)
+                  finally:
+                      temporary_path.unlink(missing_ok=True)
+
+          token = os.environ["TELEGRAM_BOT_TOKEN"]
+          if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
+              raise SystemExit("Set a valid TELEGRAM_BOT_TOKEN Actions secret.")
+          try:
+              account = json.loads(os.environ["GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON"])
+              if account["type"] != "service_account" or not all(
+                  account[field] for field in ("client_email", "private_key", "token_uri")
+              ):
+                  raise ValueError
+          except (ValueError, TypeError, KeyError):
+              raise SystemExit("Set a valid GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON Actions secret.") from None
+
+          secrets_dir = Path("/opt/github-actions-runner/secrets")
+          deploy_dir = Path(os.environ["DEPLOY_DIR"])
+          account_path = secrets_dir / "hackerspace-budget" / "google-service-account.json"
+          config = (secrets_dir / "hackerspace-ops.env").read_text(encoding="utf-8")
+          enabled = os.environ["EVENT_PUBLICATION_ENABLED"]
+          if enabled not in {"0", "1"}:
+              raise SystemExit("EVENT_PUBLICATION_ENABLED must be 0 or 1.")
+          overrides = {
+              "TELEGRAM_BOT_TOKEN": token,
+              "HACKERSPACE_GOOGLE_SERVICE_ACCOUNT_FILE": account_path,
+              "HACKERSPACE_EVENT_PUBLICATION_ENABLED": enabled,
+          }
+          compose = "compose.yaml:compose.budget.yaml:compose.sheets.yaml"
+          if enabled == "1":
+              for key in ("MAIN_ADMIN_ID", "DND_ADMIN_ID", "MAIN_CHANNEL_ID", "DND_CHANNEL_ID", "CALENDAR_ID"):
+                  value = os.environ[f"EVENT_{key}"]
+                  pattern = r"[A-Za-z0-9_.+@-]+" if key == "CALENDAR_ID" else r"-?[1-9][0-9]*"
+                  if not re.fullmatch(pattern, value):
+                      raise SystemExit(f"Set a valid EVENT_{key} deployment variable.")
+                  overrides[f"HACKERSPACE_EVENT_{key}"] = value
+              overrides["HACKERSPACE_EVENT_DB"] = "/var/lib/hackerspace/events.sqlite"
+              overrides["HACKERSPACE_EVENT_CALENDAR_CREDENTIAL"] = account_path
+              compose += ":compose.events.yaml"
+
+          lines = [
+              line for line in config.splitlines()
+              if re.sub(r"^export\s+", "", line.strip()).partition("=")[0].strip()
+              not in overrides
+          ]
+          lines.extend(f"{key}={value}" for key, value in overrides.items())
+          replace_private(account_path, json.dumps(account) + "\n")
+          replace_private(deploy_dir / ".env", "\n".join(lines) + "\n")
+          with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as job_env:
+              job_env.write(f"COMPOSE_FILE={compose}\n")
+          PY
 
       - name: Build bot image
         working-directory: ${{ env.DEPLOY_DIR }}
-        run: docker compose build bot
+        run: |
+          docker compose config --quiet
+          docker compose build bot budget-exporter
 
-      - name: Deploy bot
+      - name: Verify mounted credentials, existing journal and event runtime
         working-directory: ${{ env.DEPLOY_DIR }}
-        run: docker compose up -d bot
+        run: |
+          docker compose \
+            run --rm --no-deps -T --entrypoint python bot - <<'PY'
+          import json
+          import sqlite3
+          from pathlib import Path
+          from urllib.parse import quote
+          from urllib.request import Request, urlopen
+
+          from hackerspace_agent.infrastructure.config import load_budget_config, load_event_config
+          from hackerspace_backend.adapters.google_sheets_auth import GoogleServiceAccountToken
+
+          config = load_budget_config()
+          if config is None:
+              raise SystemExit("Budget mode must be enabled on the deployment host.")
+          for name, path in (
+              ("Codex credentials", config.oauth_cache),
+              ("Sheets credentials", config.sheets_service_account_file),
+              ("Budget catalogue", config.journal_catalog_file),
+              ("Budget database", config.sqlite_path),
+          ):
+              if not path or not Path(path).is_file() or Path(path).stat().st_size == 0:
+                  raise SystemExit(f"{name} is missing or empty.")
+          with sqlite3.connect(Path(config.sqlite_path).as_uri() + "?mode=ro", uri=True) as db:
+              db.execute("SELECT COUNT(*) FROM budget_case").fetchone()
+
+          event_config = load_event_config()
+          if event_config is not None:
+              if not Path(event_config.poster_cli).is_file():
+                  raise SystemExit("Event poster CLI is unavailable.")
+              token = GoogleServiceAccountToken(
+                  Path(event_config.calendar_key_file),
+                  "https://www.googleapis.com/auth/calendar.events",
+              )
+              calendar = quote(event_config.calendar_id, safe="")
+              request = Request(
+                  f"https://www.googleapis.com/calendar/v3/calendars/{calendar}/events?maxResults=1",
+                  headers={"Authorization": f"Bearer {token()}"},
+              )
+              with urlopen(request, timeout=15) as response:
+                  if json.load(response).get("accessRole") not in ("writer", "owner"):
+                      raise SystemExit("The service account needs write access to the event calendar.")
+          PY
+
+      - name: Deploy bot and exporter
+        working-directory: ${{ env.DEPLOY_DIR }}
+        run: |
+          docker compose \
+            up -d --force-recreate --wait --wait-timeout 60 bot budget-exporter
+          docker compose ps

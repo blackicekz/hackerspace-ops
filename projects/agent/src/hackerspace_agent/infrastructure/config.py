@@ -91,3 +91,49 @@ def load_budget_config(env: Mapping[str, str] | None = None) -> BudgetConfig | N
         contribution_posts_enabled=source.get("HACKERSPACE_CONTRIBUTION_POSTS_ENABLED") == "1",
         fundraising_enabled=source.get("HACKERSPACE_FUNDRAISING_ENABLED") == "1",
     )
+
+
+@dataclass(frozen=True)
+class EventConfig:
+    resident_chat_id: int
+    admin_id: int
+    destination_id: int
+    calendar_id: str
+    calendar_key_file: str
+    sqlite_path: str
+    poster_cli: str
+    model: str
+    oauth_cache: str
+    oauth_account: str
+    dnd_admin_id: int | None = None
+    dnd_destination_id: int | None = None
+
+
+def load_event_config(env: Mapping[str, str] | None = None) -> EventConfig | None:
+    source = env if env is not None else os.environ
+    enabled = source.get("HACKERSPACE_EVENT_PUBLICATION_ENABLED", "0")
+    if enabled == "0":
+        return None
+    if enabled != "1":
+        raise ConfigurationError("HACKERSPACE_EVENT_PUBLICATION_ENABLED must be 0 or 1")
+    dnd_admin = source.get("HACKERSPACE_EVENT_DND_ADMIN_ID")
+    dnd_destination = source.get("HACKERSPACE_EVENT_DND_CHANNEL_ID")
+    if bool(dnd_admin) != bool(dnd_destination):
+        raise ConfigurationError("Configure both D&D event admin and destination")
+    return EventConfig(
+        resident_chat_id=_require_int(source, "HACKERSPACE_RESIDENT_CHAT_ID"),
+        admin_id=_require_int(source, "HACKERSPACE_EVENT_MAIN_ADMIN_ID"),
+        destination_id=_require_int(source, "HACKERSPACE_EVENT_MAIN_CHANNEL_ID"),
+        calendar_id=_require(source, "HACKERSPACE_EVENT_CALENDAR_ID"),
+        calendar_key_file=_require(source, "HACKERSPACE_EVENT_CALENDAR_KEY_FILE"),
+        sqlite_path=_require(source, "HACKERSPACE_EVENT_DB"),
+        poster_cli=source.get("HACKERSPACE_EVENT_POSTER_CLI")
+        or "/opt/blackice-poster/poster-generator/local-generate.js",
+        dnd_admin_id=_require_int(source, "HACKERSPACE_EVENT_DND_ADMIN_ID") if dnd_admin else None,
+        dnd_destination_id=(
+            _require_int(source, "HACKERSPACE_EVENT_DND_CHANNEL_ID") if dnd_destination else None
+        ),
+        model=source.get("HACKERSPACE_EVENT_MODEL") or "gpt-6-luna",
+        oauth_cache=_require(source, "HACKERSPACE_CODEX_CREDENTIAL_CACHE"),
+        oauth_account=_require(source, "HACKERSPACE_CODEX_ACCOUNT_ID"),
+    )

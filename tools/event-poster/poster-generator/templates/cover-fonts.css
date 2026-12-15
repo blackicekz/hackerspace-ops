@@ -1,0 +1,11 @@
+.cover-font-sans {
+  --cover-heading-font: "DejaVu Sans", sans-serif;
+}
+
+.cover-font-serif {
+  --cover-heading-font: "DejaVu Serif", serif;
+}
+
+.cover-font-mono {
+  --cover-heading-font: "DejaVu Sans Mono", monospace;
+}

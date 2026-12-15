@@ -282,3 +282,9 @@ Keep access to the logs limited to operators. Entries omit message and receipt
 contents, tool arguments, provider response bodies and exception messages.
 Compose rotates the bot logs at 10 MB and keeps up to five files per container.
 Recreating the container starts a new log history.
+
+### Event staging
+
+Use the [event pilot runbook](docs/workflows/event-pilot.md) for isolated configuration, staging
+checks, activation and recovery. Event publication defaults to disabled. The
+[event execution plan](docs/plans/event-lifecycle-execplan.md) tracks the rollout gates.

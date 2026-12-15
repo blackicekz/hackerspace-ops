@@ -2,16 +2,13 @@
 
 Status: accepted
 
-Deploy the bot to the target host by running `docker compose build bot` and `docker compose up -d
-bot` on the self-hosted GitHub Actions runner already registered there, from a `deploy` workflow.
+Deploy the bot and budget exporter with Compose on the target host through the `deploy` workflow
+and its self-hosted GitHub Actions runner.
 For this bootstrap stage (see `specs/features/bot-bootstrap/`) the workflow trigger is manual
 (`workflow_dispatch`) rather than automatic on push to `master`, so the first pipeline runs can be
 verified deliberately before any automatic deployment is wired up.
 
-Secrets (`TELEGRAM_BOT_TOKEN`) and the test chat ID stay in an operator-managed `.env` file on the
-host, read by Compose via `env_file`; the workflow never generates, edits, or prints this file's
-contents, matching the repository's no-secrets-in-git norm
-([contribution-norms.md](../../../docs/development/contribution-norms.md)). The `check` workflow
+The `check` workflow
 (GitHub-hosted runner) and `deploy` workflow (self-hosted runner) stay separate: `check` verifies
 every push and pull request, while `deploy`, in this stage, is invoked independently once a change
 is ready to reach the target host.
@@ -28,12 +25,17 @@ creates `/opt/hackerspace-ops` once, empty and writable by the runner's user; th
 create directories under `/opt` itself. The directory is a deployment target, not a development
 working copy: each deploy discards uncommitted edits made there.
 
-The operator-managed `.env` lives at a fixed path outside the deployed working copy —
-`/opt/github-actions-runner/secrets/hackerspace-ops.env` on the target host — so the secret is kept
-apart from code that developers may read. The `deploy` workflow copies that file into
-`/opt/hackerspace-ops/.env` with owner-only permissions (`install -m 600`) after syncing the code
-and before building the image; this is a copy of existing operator content, not workflow-authored
-configuration.
+GitHub Actions supplies `TELEGRAM_BOT_TOKEN` and `GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON` to the
+credential installation step. The workflow combines the Telegram token with operator settings from
+`/opt/github-actions-runner/secrets/hackerspace-ops.env` and writes the Compose `.env` with mode
+`0600`. It writes the Sheets JSON with mode `0600` to the existing private
+`/opt/github-actions-runner/secrets/hackerspace-budget` directory. Run `deploy` after updating
+either Actions secret so both containers pick up the new credentials.
+
+The operator provisions the budget catalog, the writable Codex OAuth cache directory, and the
+existing SQLite volume before the first deployment. The bot replaces its OAuth cache when it
+refreshes the token, so the cache lives on the host across deploys. The workflow checks the
+required files and existing journal before recreating both services.
 
 This makes the target host, its self-hosted runner, and Docker Compose (already the toolchain per
 [ADR 0002](0002-docker-toolchain.md)) the concrete deployment mechanism referenced as deferred in
