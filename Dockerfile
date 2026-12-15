@@ -19,7 +19,8 @@ RUN npm ci --omit=dev
 
 FROM system-runtime AS events-runtime
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
-RUN apt-get update \
+RUN sed -i "s|http://deb.debian.org|https://deb.debian.org|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends chromium \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=event-poster-deps /usr/local/bin/node /usr/local/bin/node
