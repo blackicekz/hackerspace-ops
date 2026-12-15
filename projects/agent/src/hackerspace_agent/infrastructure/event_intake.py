@@ -33,6 +33,7 @@ from hackerspace_agent.infrastructure.event_dialogue_store import (
     IntakeDraft,
 )
 from hackerspace_agent.infrastructure.event_telegram import TelegramEventApproval
+from hackerspace_agent.resources import BLACK_ICE_STREET_ADDRESS
 
 _OPTIONAL_DONATION_QUESTION = "Уточните, пожалуйста: можно ли прийти без оплаты."
 _FIELDS = {
@@ -606,7 +607,7 @@ def _caption(event: PublicEvent, channel: str = "main") -> str:
     is_game = channel == "dnd"
     venue = event.venue
     if event.venue_code not in (None, "off-site") and "жибек" not in venue.casefold():
-        venue += ", Алматы, ул. Жибек жолы, 66/1"
+        venue += f", Алматы, {BLACK_ICE_STREET_ADDRESS}"
     title = " ".join(event.title.split())
 
     def icon(slot: str) -> str:

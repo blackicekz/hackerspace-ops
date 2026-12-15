@@ -1,3 +1,5 @@
+BLACK_ICE_STREET_ADDRESS = "ул. Жибек жолы, 66/1"
+
 RESOURCES_SCREEN = (
     "Ресурсы Black Ice\n\n"
     "Бюджет спейса\n"
@@ -6,7 +8,7 @@ RESOURCES_SCREEN = (
     "Канал спейса\n"
     "https://t.me/blackicehackerspace\n\n"
     "Анонсы D&D: https://t.me/dnd_kz\n\n"
-    "Адрес: ул. Жибек жолы, 66/1\n"
+    f"Адрес: {BLACK_ICE_STREET_ADDRESS}\n"
     "Как к нам пройти: https://t.me/blackicehackerspace/115\n\n"
     "К кому обратиться\n"
     "Главбух — только подтвердить, получен ли платёж: https://t.me/ploniks\n"

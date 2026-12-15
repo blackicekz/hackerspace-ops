@@ -1,3 +1,45 @@
+@font-face {
+  font-family: "Pobeda";
+  src: url("brand/Pobeda-Bold.ttf") format("truetype");
+  font-weight: 700;
+}
+
+@font-face {
+  font-family: "Inter Light";
+  src: url("brand/Inter-Light.ttf") format("truetype");
+  font-weight: 300;
+}
+
+.poster-brand {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 108px minmax(0, 1fr);
+  align-items: center;
+  gap: 24px;
+}
+
+.poster-brand .brand-name {
+  width: 154px;
+  max-width: 100%;
+  height: auto;
+}
+
+.poster-brand .brand-mark {
+  width: 108px;
+  height: 108px;
+  object-fit: contain;
+}
+
+.poster-brand .brand-date {
+  justify-self: end;
+  text-align: right;
+}
+
+.poster-address {
+  text-align: right;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 .cover-font-sans {
   --cover-heading-font: "DejaVu Sans", sans-serif;
 }

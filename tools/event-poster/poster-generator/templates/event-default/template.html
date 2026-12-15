@@ -12,7 +12,7 @@
         min-height: 100vh;
         margin: 0;
         padding: 3% 13%;
-        font-family: 'DejaVu Sans', sans-serif;
+        font-family: "Inter Light", "DejaVu Sans", sans-serif;
     }
 
     /* Фоны */
@@ -32,21 +32,22 @@
     .color-green { color: #7A9A85; }
 
     .title {
-      font-family: var(--cover-heading-font, 'DejaVu Sans Condensed', 'DejaVu Sans', sans-serif);
+      font-family: var(--cover-heading-font, "Pobeda", "DejaVu Sans", sans-serif);
       font-weight: 700;
-      font-size: 64px;
+      font-size: 76px;
+      overflow-wrap: anywhere;
       line-height: 1.08;
       margin: 0;
     }
 
     .subtitle {
-      font-size: 52px;
+      font-size: 34px;
       margin: 0;
       font-weight: normal;
     }
 
     .speaker {
-      font-family: 'DejaVu Sans Condensed', 'DejaVu Sans', sans-serif;
+      font-family: "Pobeda", "DejaVu Sans", sans-serif;
       font-weight: 700;
       font-size: 68px;
       margin-top: 25px;
@@ -54,24 +55,11 @@
 
     .subtext {
       font-size: 30px;
-      height: 82px;
-      line-height: 82px;
+      margin-top: 14px;
     }
 
     .header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 28px;
         margin-bottom: auto;
-    }
-
-    .wordmark {
-        color: #ffffff;
-        font-size: 28px;
-        font-weight: 700;
-        letter-spacing: 0.13em;
-        white-space: nowrap;
     }
 
     .footer {
@@ -101,6 +89,8 @@
         display: none;
     }
 
+    .speaker:empty, .subtext:empty { display: none; }
+
     .poster {
         position: relative;
         display: flex;
@@ -121,14 +111,15 @@
 <body class="bg-{{Фон}} cover-font-{{Шрифт заголовка}}" data-default="white" data-options="white|green" data-width="957" data-height="701">
   <img class="cover-photo" src="{{Фото афиши}}" alt=""/>
   <div class="poster">
-    <div class="header">
-      <div class="wordmark">ЧЁРНЫЙ ЛЁД</div>
-      <div class="date color-{{Цвет даты}}" data-default="white" data-options="white|red|green">
+    <div class="header poster-brand">
+      <img class="brand-name" src="../brand/text-logo-blackice.png" alt="Black Ice hackerspace">
+      <img class="brand-mark" src="../brand/logo-white.png" alt="">
+      <div class="date brand-date color-{{Цвет даты}}" data-default="white" data-options="white|red|green">
         {{Дата}}<!--default:12/05/2024-->
       </div>
     </div>
     <div class="content">
-      <h1 class="title color-{{Цвет заголовка}}" data-default="red" data-options="white|red|green">
+      <h1 class="title color-{{Цвет заголовка}}" data-default="white" data-options="white|red|green">
         {{Заголовок}}<!--default:SOC-Аналитика-->
       </h1>
       <h2 class="subtitle color-{{Цвет подзаголовка}}" data-default="white" data-options="white|red|green">
@@ -146,9 +137,7 @@
       <div class="time color-{{Цвет времени}}" data-default="white" data-options="white|red|green">
         {{Время}}<!--default:18:00-->
       </div>
-      <div class="address color-{{Цвет адресса}}" data-default="white" data-options="white|red|green">
-        {{Адрес}}<!--default:г. Алматы<br/>ул. Жибек Жолы 66/1-->
-      </div>
+      <div class="address poster-address color-{{Цвет адресса}}" data-default="white" data-options="white|red|green">{{Адрес}}<!--default:г. Алматы<br/>ул. Жибек Жолы 66/1--></div>
     </div>
   </div>
 </body>
