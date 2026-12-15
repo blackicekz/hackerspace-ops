@@ -77,11 +77,10 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
             "venue": "Митапхана",
             "venue_code": "meetup-room",
             "channel": "main",
-            "participation": "free",
+            "participation": "donation",
         }
         extract.extract.side_effect = [
-            facts | {"ends_at": None},
-            facts,
+            facts | {"participation": None, "missing": ["participation"]},
             facts | {"description": "Паяем схему со светодиодом"},
             facts | {"description": "Паяем схему со светодиодом, материалы на месте"},
         ]
@@ -132,12 +131,15 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
                 await handler.callback(update, MagicMock(bot=bot))
 
             await turn(10, "Сделай анонс воркшопа @fixture_bot")
-            self.assertIn("окончание", bot.send_message.await_args.kwargs["text"])
-            await turn(12, "До 21:00")
+            question = bot.send_message.await_args.kwargs["text"]
+            self.assertIn("можно ли прийти без оплаты", question)
+            await turn(12, "да")
             self.assertEqual(extract.extract.await_count, 1)
             budget.handle_group.assert_awaited_once()
-            await turn(13, "До 21:00", raw(11, 99))
+            await turn(13, "да", raw(11, 99) | {"text": question})
             bot.send_photo.assert_awaited_once()
+            self.assertEqual(extract.extract.await_count, 1)
+            self.assertIn("донат по желанию", bot.send_photo.await_args.kwargs["caption"])
             app = application()
             await turn(14, "Добавь светодиод", raw(20, 99), actor=777)
             bot.edit_message_media.assert_not_awaited()

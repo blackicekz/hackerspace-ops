@@ -34,6 +34,7 @@ from hackerspace_agent.infrastructure.event_dialogue_store import (
 )
 from hackerspace_agent.infrastructure.event_telegram import TelegramEventApproval
 
+_OPTIONAL_DONATION_QUESTION = "Уточните, пожалуйста: можно ли прийти без оплаты."
 _FIELDS = {
     "title": "название",
     "description": "описание",
@@ -290,13 +291,32 @@ class TelegramEventIntake:
             for key, value in state.fields.items()
             if key not in {"cover_photo_id", "editorial_warnings"}
         }
-        fields = (
-            await self._extract.extract(
-                text, previous, self._clock().astimezone(_ALMATY).isoformat()
+        parent = message.reply_to_message
+        if (
+            parent is not None
+            and parent.from_user is not None
+            and parent.from_user.id == bot.id
+            and parent.text == _OPTIONAL_DONATION_QUESTION
+            and _missing_fields(previous) == ["можно ли прийти без оплаты"]
+            and text.strip().casefold().rstrip(".!") == "да"
+        ):
+            fields = previous | {"participation": Participation.DONATION.value, "missing": []}
+        else:
+            if (
+                parent is not None
+                and parent.from_user is not None
+                and parent.from_user.id == bot.id
+                and parent.text == _OPTIONAL_DONATION_QUESTION
+                and text.strip()
+            ):
+                text = f"Вопрос бота: можно ли прийти без оплаты? Ответ организатора: {text}"
+            fields = (
+                await self._extract.extract(
+                    text, previous, self._clock().astimezone(_ALMATY).isoformat()
+                )
+                if text.strip()
+                else previous
             )
-            if text.strip()
-            else previous
-        )
         cover_photo = state.fields.get("cover_photo_id")
         if message.photo:
             cover_photo = message.photo[-1].file_id
@@ -304,10 +324,10 @@ class TelegramEventIntake:
             message.chat_id != self._resident_chat_id
             and self._approval_target(message) is None
             and state.revision == 0
+            and parent is not None
+            and parent.photo
         ):
-            parent = message.reply_to_message
-            if parent is not None and parent.photo:
-                cover_photo = parent.photo[-1].file_id
+            cover_photo = parent.photo[-1].file_id
         continuation = dict(fields)
         if feedback := state.fields.get("review_feedback"):
             continuation["review_feedback"] = feedback
@@ -320,7 +340,9 @@ class TelegramEventIntake:
             missing.append(f"доступный канал для согласования ({available})")
         if missing:
             sent = await message.reply_text(
-                "Уточните, пожалуйста: " + ", ".join(missing) + ".",
+                _OPTIONAL_DONATION_QUESTION
+                if missing == ["можно ли прийти без оплаты"]
+                else "Уточните, пожалуйста: " + ", ".join(missing) + ".",
                 reply_markup=ForceReply(selective=True),
             )
             self._replies.save(
