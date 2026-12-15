@@ -60,5 +60,4 @@ class EventApprovalTest(unittest.TestCase):
             replace(self.event, ends_at=self.event.ends_at.replace(tzinfo=None))
         with self.assertRaisesRegex(ValueError, "price"):
             replace(self.event, fee_kzt=0)
-        with self.assertRaisesRegex(ValueError, "payment instructions"):
-            replace(self.event, payment_instructions=" ")
+        self.assertIsNone(replace(self.event, payment_instructions=None).payment_instructions)

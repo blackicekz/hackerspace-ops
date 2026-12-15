@@ -46,6 +46,27 @@ class EventDialogueStore:
                 "PRIMARY KEY (proposal_id, revision, outcome))"
             )
 
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS event_group_card ("
+                "proposal_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, "
+                "message_id INTEGER NOT NULL)"
+            )
+
+    def group_card(self, proposal_id: str) -> tuple[int, int] | None:
+        with closing(sqlite3.connect(self._path)) as db:
+            row = db.execute(
+                "SELECT chat_id, message_id FROM event_group_card WHERE proposal_id = ?",
+                (proposal_id,),
+            ).fetchone()
+        return (row[0], row[1]) if row is not None else None
+
+    def save_group_card(self, proposal_id: str, chat_id: int, message_id: int) -> None:
+        with closing(sqlite3.connect(self._path)) as db, db:
+            db.execute(
+                "INSERT INTO event_group_card VALUES (?, ?, ?)",
+                (proposal_id, chat_id, message_id),
+            )
+
     def author_notified(self, proposal_id: str, revision: int, outcome: str) -> bool:
         with closing(sqlite3.connect(self._path)) as db:
             row = db.execute(
@@ -83,7 +104,7 @@ class EventDialogueStore:
     def save_approval(self, chat_id: int, message_id: int, target: EventApprovalReply) -> None:
         with closing(sqlite3.connect(self._path)) as db, db:
             db.execute(
-                "INSERT INTO event_approval_reply VALUES (?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO event_approval_reply VALUES (?, ?, ?, ?, ?)",
                 (chat_id, message_id, target.action, target.proposal_id, target.revision),
             )
 
@@ -93,6 +114,17 @@ class EventDialogueStore:
                 "SELECT proposal_id, revision, fields FROM event_dialogue_reply "
                 "WHERE chat_id = ? AND message_id = ?",
                 (chat_id, message_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return IntakeDraft(row[0], row[1], cast(dict[str, Json], json.loads(row[2])))
+
+    def latest(self, chat_id: int) -> IntakeDraft | None:
+        with closing(sqlite3.connect(self._path)) as db:
+            row = db.execute(
+                "SELECT proposal_id, revision, fields FROM event_dialogue_reply "
+                "WHERE chat_id = ? ORDER BY rowid DESC LIMIT 1",
+                (chat_id,),
             ).fetchone()
         if row is None:
             return None
@@ -110,7 +142,7 @@ class EventDialogueStore:
     def save(self, chat_id: int, message_id: int, state: IntakeDraft) -> None:
         with closing(sqlite3.connect(self._path)) as db, db:
             db.execute(
-                "INSERT INTO event_dialogue_reply "
+                "INSERT OR REPLACE INTO event_dialogue_reply "
                 "(chat_id, message_id, proposal_id, revision, fields) VALUES (?, ?, ?, ?, ?)",
                 (chat_id, message_id, state.proposal_id, state.revision, json.dumps(state.fields)),
             )

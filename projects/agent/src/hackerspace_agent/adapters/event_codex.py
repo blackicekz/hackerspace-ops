@@ -15,7 +15,26 @@ _EVENT_TEXT_FIELDS = (
     "venue",
     "public_contact",
     "payment_instructions",
+    "speaker",
+    "game_system",
+    "difficulty",
+    "preparation",
+    "venue_url",
+    "description_highlight",
 )
+DND_EMOJI_DEFAULTS = {
+    "title": "🎲",
+    "date": "📅",
+    "gm": "🧙",
+    "system": "🎮",
+    "difficulty": "🪓",
+    "price": "💰",
+    "seats": "🪄",
+    "preparation": "🎒",
+    "venue": "📍",
+    "booking": "🗡️",
+}
+
 _EVENT_FIELDS: dict[str, Json] = {
     **{key: {"type": ["string", "null"]} for key in _EVENT_TEXT_FIELDS},
     "channel": {"type": ["string", "null"], "enum": ["main", "dnd", None]},
@@ -25,6 +44,17 @@ _EVENT_FIELDS: dict[str, Json] = {
     },
     "weekly_count": {"type": ["integer", "null"]},
     "fee_kzt": {"type": ["integer", "null"]},
+    "open_seats": {"type": ["integer", "null"], "minimum": 0},
+    "dnd_emoji": {
+        "type": ["object", "null"],
+        "properties": {key: {"type": ["string", "null"]} for key in DND_EMOJI_DEFAULTS},
+        "required": list(DND_EMOJI_DEFAULTS),
+        "additionalProperties": False,
+    },
+    "cover_font": {
+        "type": ["string", "null"],
+        "enum": ["default", "sans", "serif", "mono", None],
+    },
     "cover_date_color": {"type": ["string", "null"], "enum": ["white", "red", "green", None]},
     "missing": {"type": "array", "items": {"type": "string"}},
 }
@@ -40,7 +70,12 @@ _INSTRUCTIONS = (
     "combine it with those existing times to populate starts_at and ends_at. "
     "Set venue_code: hall (холл), meetup-room (митапхана), dnd-room (дндшная), "
     "museum (музей), kitchen (кухня), snack-bar (закусочная), whole-space (весь спейс), "
-    "or off-site (outside the hackerspace). If unclear, ask and leave it null. "
+    "or off-site (outside the hackerspace). For a new D&D or other tabletop RPG game "
+    "with no stated location, set venue_code=dnd-room and venue=Дндшная. For a meetup, "
+    "workshop, master class, talk, lecture or similar event with no stated location, "
+    "set venue_code=meetup-room and venue=Митапхана. Infer from the event kind, not the "
+    "announcement channel. Keep an established location and honor an explicit other room, "
+    "whole-space booking or off-site venue. Ask if the actual venue is ambiguous. "
     "Use venue for the public place label or the off-site address. "
     "For a single event set weekly_count to 1. For a weekly series use the first "
     "meeting dates and the finite total meeting count (2 to 26). If the request repeats "
@@ -50,13 +85,52 @@ _INSTRUCTIONS = (
     "entry without payment with an optional donation. A mandatory minimum is minimum even "
     "when called a donation. If a donation is mentioned and free entry is unclear, return "
     "participation=null and list it in missing. For free set price and payment instructions "
-    "to null. For donation the price is an optional recommendation and instructions are optional. "
+    "to null. For donation the price is an optional recommendation. Payment instructions "
+    "are optional for every participation type. Never ask for them or add them to missing. "
     "Use channel main for Black Ice and general meetups, dnd for D&D and other tabletop "
     "role-playing games. Honor an explicit destination. If both fit or the choice is unclear, "
     "return channel=null and list it in missing. "
+    "For main-channel announcements follow the Black Ice editorial guide. Start with "
+    "the event name as a standalone title. Use one or two short paragraphs in plain Russian "
+    "about what visitors will actually do or learn. Keep the whole caption around one mobile "
+    "screen by cutting repetition, filler and extra emoji. One relevant emoji may help scanning. "
+    "The renderer adds logistics, speaker, visitor preparation and contact lines. "
+    "Do not repeat these details in the description. "
+    "For description_highlight choose one short, exact, important phrase from description "
+    "to be bolded, or null if no phrase needs emphasis. Use no Markdown or HTML in values. "
+    "For an off-site venue capture the organizer's exact 2GIS link in venue_url. "
+    "An omitted map link is an editorial warning. Never invent a map link. "
+    "Respect intentional style choices explicitly requested by the author. "
+    "Put a space after emoji. Verify the caption against supplied dates, names, price "
+    "and venue. Correct spelling and stylistic errors without changing facts. "
+    "When asked to expand a short description into two paragraphs, give each a different "
+    "function. For a workshop introduce the activity, then give a separate practical takeaway "
+    "or detail from the source. For a game set the scene first, then give the players a distinct "
+    "objective or choice supported by the premise. Never pad by restating the first paragraph. "
+    "If there is only one usable idea, prefer a short description over repetition or invented "
+    "specifics. Preserve every unrelated draft field. "
+    "For an RPG announcement, open with an atmospheric hook specific to the supplied premise. "
+    "Follow with what players will do and, if supported by the premise, a distinctive stake "
+    "or a short invitation. Use short paragraphs separated by a blank line. Keep logistics "
+    "and booking out of the prose because the renderer adds the game details and booking block. "
+    "Keep the title as plain text. For D&D, dnd_emoji can override the title and each "
+    "details line with any single emoji that fits the game or the author's preference. "
+    "The customary defaults are suggestions only: "
+    f"{json.dumps(DND_EMOJI_DEFAULTS, ensure_ascii=False)}. "
+    "Leave a slot null to use its default. Keep the current choices on unrelated edits. "
+    "Emoji in the description are also allowed when they fit. Capture an explicitly given speaker "
+    "or game master in speaker, game rules and edition in game_system, experience level in "
+    "difficulty, available places in open_seats and visitor requirements in preparation. "
+    "These fields and public_contact are optional. Keep existing values during revisions. "
+    "Never invent names, seats, rules, requirements or booking contacts. "
     "Public contact is optional. Omit private terms and arrangements, including sponsor "
     "or speaker splits, from all values. The poster date color may be white, red or green. "
-    "Return structured data only."
+    "For cover_font use sans for a clean modern heading, serif for a literary or fantasy "
+    "heading, and mono for a terminal or retro technical heading. When the author requests "
+    "a visual mood or lets you choose the typography, pick the closest supported option. "
+    "Use default if they ask to restore the original font. Keep an existing choice on "
+    "unrelated edits. For a new draft with no font preference, use null. "
+    "This field only controls the poster headline. Return structured data only."
 )
 
 
@@ -73,6 +147,33 @@ class CodexEventExtractor:
             **_EVENT_FIELDS,
             "venue_code": {"type": ["string", "null"], "enum": [*venue_codes, None]},
         }
+
+    async def wants_new_event(self, message: str) -> bool:
+        result = await self._structured(
+            json.dumps({"message": message}, ensure_ascii=False),
+            "new_event_intent",
+            {"new_event": {"type": "boolean"}},
+            "Return true when the sender wants to organize, announce or submit a new "
+            "Black Ice event, even if details are missing. A draft announcement supplied "
+            "as a proposal also qualifies. Return false for calendar questions, existing "
+            "event edits, attendance, ordinary chat, receipts, reports of money already "
+            "paid or collected, and other budget requests. If unclear, return false.",
+        )
+        return result.get("new_event") is True
+
+    async def draft_intent(self, message: str, current: dict[str, Json]) -> Json:
+        result = await self._structured(
+            json.dumps({"message": message, "current_draft": current}, ensure_ascii=False),
+            "event_draft_intent",
+            {"intent": {"type": "string", "enum": ["continue", "new", "approve", "other"]}},
+            "Route this private message while the user has an editable event draft. "
+            "Return continue for details or edits referring to the draft, including short "
+            "replies supplying date, end time, place, price, or cover directions. "
+            "Return new only for a clearly separate new event. Return approve for explicit "
+            "approval of the draft. Return other for finance, payments already made, "
+            "calendar questions, unrelated text, or ambiguity.",
+        )
+        return result.get("intent")
 
     async def extract(
         self, message: str, current: dict[str, Json], local_now: str
@@ -134,6 +235,7 @@ class CodexEventExtractor:
                 "ends_at": {"type": ["string", "null"]},
                 "venue": {"type": ["string", "null"]},
                 "venue_code": self._draft_fields["venue_code"],
+                "venue_url": {"type": ["string", "null"]},
             },
             "Extract only a move or cancellation. Preserve unspecified event facts. "
             "Scope selected applies to the displayed meeting. Use series for the whole "
@@ -143,6 +245,7 @@ class CodexEventExtractor:
             "For moves use ISO 8601 offsets, Asia/Almaty by default. When only the new start "
             "is supplied, preserve the original duration. If an explicit time or venue is "
             "unclear return kind=unclear. Use the public venue name and the matching room code. "
+            "Capture a supplied 2GIS link to the replacement venue in venue_url. "
             "No private notes or reasons in any public field.",
         )
 

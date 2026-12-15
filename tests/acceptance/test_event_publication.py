@@ -271,7 +271,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
             ),
             extractor,
             render,
-            lambda event: event.title,
+            lambda event, channel: event.title,
             {"main": 702},
             replies,
             lambda: self.now,
@@ -460,7 +460,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("01.01.2027", caption)
             bot.get_file.assert_awaited_once_with("series-photo")
             assert render.await_args is not None
-            self.assertEqual(("green", b"series-image"), render.await_args.args[1:])
+            self.assertEqual(("green", b"series-image", "main", None), render.await_args.args[1:])
         await click(701, button(photo_card=use_photo))
         admin_review_message = message_number - 1
         calendar_changes.apply.assert_not_awaited()

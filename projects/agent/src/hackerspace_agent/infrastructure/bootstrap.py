@@ -243,9 +243,6 @@ def build_application(
             ChatMemberHandler(observe_resident_group, ChatMemberHandler.CHAT_MEMBER)
         )
 
-        async def handle_group_budget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-            await budget.handle_group(update, context.bot)
-
         async def accept_budget_notice(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             await budget.accept_notice(update)
 
@@ -286,20 +283,43 @@ def build_application(
             )
         )
 
+    if event_intake is not None or budget is not None:
+
+        async def handle_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            if (
+                event_intake is not None
+                and update.message is not None
+                and await event_intake.route_group(update.message, context.bot)
+            ):
+                return
+            if budget is not None:
+                await budget.handle_group(update, context.bot)
+
+        application.add_handler(
+            MessageHandler(
+                filters.ChatType.GROUPS
+                & ~filters.COMMAND
+                & (filters.TEXT | filters.PHOTO | filters.CaptionEntity("mention") | filters.REPLY),
+                handle_group,
+            )
+        )
+
+        async def handle_private(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+            if (
+                event_intake is not None
+                and update.message is not None
+                and await event_intake.route_private(update.message, context.bot)
+            ):
+                return
+            if budget is not None:
+                await handle_budget(update, context)
+
         application.add_handler(
             MessageHandler(
                 filters.ChatType.PRIVATE
                 & ~filters.COMMAND
                 & (filters.TEXT | filters.PHOTO | filters.Document.ALL),
-                handle_budget,
-            )
-        )
-        application.add_handler(
-            MessageHandler(
-                filters.ChatType.GROUPS
-                & ~filters.COMMAND
-                & (filters.TEXT | filters.CaptionEntity("mention") | filters.REPLY),
-                handle_group_budget,
+                handle_private,
             )
         )
     return application

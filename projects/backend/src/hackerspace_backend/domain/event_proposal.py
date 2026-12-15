@@ -55,6 +55,14 @@ class PublicEvent:
     venue_code: str | None = None
     participation: Participation = Participation.PAID
     weekly_count: int = 1
+    speaker: str | None = None
+    game_system: str | None = None
+    difficulty: str | None = None
+    preparation: str | None = None
+    open_seats: int | None = None
+    venue_url: str | None = None
+    description_highlight: str | None = None
+    dnd_emoji: dict[str, str] | None = None
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -72,10 +80,8 @@ class PublicEvent:
             raise ValueError("unknown event venue code")
         if self.fee_kzt is not None and (type(self.fee_kzt) is not int or self.fee_kzt <= 0):
             raise ValueError("event price must be a positive amount in whole tenge")
-        if self.participation.requires_payment and (
-            self.fee_kzt is None or not (self.payment_instructions or "").strip()
-        ):
-            raise ValueError("paid event requires a price and payment instructions")
+        if self.participation.requires_payment and self.fee_kzt is None:
+            raise ValueError("paid event requires a price")
         if self.participation is Participation.FREE and (
             self.fee_kzt is not None or self.payment_instructions
         ):

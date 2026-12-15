@@ -18,6 +18,19 @@ class PrepareEvent:
             raise ValueError("event proposal already exists")
         return draft
 
+    def is_author(self, proposal_id: str, actor_id: str) -> bool:
+        current = self._store.get(proposal_id)
+        return current is not None and current.draft.author_id == actor_id
+
+    def current_author_draft(self, proposal_id: str, author_id: str) -> EventProposalDraft | None:
+        current = self._store.get(proposal_id)
+        if current is None or current.status is not PublicationStatus.DRAFT:
+            return None
+        draft = current.draft
+        if draft.author_id != author_id or draft.author_approved:
+            return None
+        return draft
+
     def set_preview(
         self, proposal_id: str, actor_id: str, revision: int, preview: EventPreview
     ) -> EventProposalDraft:

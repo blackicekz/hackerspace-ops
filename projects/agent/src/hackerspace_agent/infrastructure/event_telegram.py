@@ -7,7 +7,14 @@ from zoneinfo import ZoneInfo
 from hackerspace_backend.application.prepare_event import PrepareEvent
 from hackerspace_backend.application.publish_event import EventPublicationResult, PublishEvent
 from hackerspace_backend.domain.event_proposal import EventPreview, EventProposalDraft
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram import (
+    Bot,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    ReplyParameters,
+    Update,
+)
 from telegram.error import BadRequest, TelegramError
 
 from hackerspace_agent.budget_loop import Json
@@ -101,11 +108,19 @@ class TelegramEventApproval:
         if query is None or query.data is None or query.message is None:
             return
         _, action, proposal_id, version = query.data.split(":")
+        actor_id = str(query.from_user.id)
+        card = self._replies.group_card(proposal_id) if self._replies is not None else None
+        if (
+            card is not None
+            and query.message.chat.id == card[0]
+            and not self._prepare.is_author(proposal_id, actor_id)
+        ):
+            await query.answer("молодой человек, это не для вас написано", show_alert=True)
+            return
         if action in {"change", "ms", "ma", "mw", "mc"} and self._amendments is not None:
             await self._amendments.callback(query, bot)
             return
         revision = int(version)
-        actor_id = str(query.from_user.id)
         if action == "edit":
             try:
                 draft, preview = self._prepare.returned_preview(proposal_id, actor_id, revision)
@@ -115,7 +130,10 @@ class TelegramEventApproval:
                 return
             await query.answer("Ответьте на сообщение с замечаниями.")
             return
-        await query.answer()
+        try:
+            await query.answer()
+        except TelegramError as error:
+            _LOG.warning("Could not acknowledge event button (%s)", type(error).__name__)
 
         await self.apply(
             EventApprovalReply(action, proposal_id, revision), actor_id, query.message.chat.id, bot
@@ -178,7 +196,8 @@ class TelegramEventApproval:
             await bot.send_message(chat_id, text)
             return
 
-        await bot.send_message(chat_id, _result_message(result))
+        if self._amendments is None or not result.post_ref or result.cancelled:
+            await bot.send_message(chat_id, _result_message(result))
         await self._offer_change(bot, target, actor_id, result)
 
     async def apply_admin_decision(
@@ -237,7 +256,13 @@ class TelegramEventApproval:
                 bot, chat_id, target, "Проверьте версию карточки и время публикации."
             )
             return
-        await self._review_reply(bot, chat_id, target, _result_message(result))
+        if (
+            action not in ("schedule", "publish_now")
+            or self._amendments is None
+            or not result.post_ref
+            or result.cancelled
+        ):
+            await self._review_reply(bot, chat_id, target, _result_message(result))
         if action in ("schedule", "publish_now"):
             await self._offer_change(bot, target, str(actor_id), result)
 
@@ -271,10 +296,13 @@ class TelegramEventApproval:
         message = f"{intro}\n\n{feedback}"
         if len(message.encode("utf-16-le")) > 8192:
             message = feedback
+        group_card = replies.group_card(proposal_id)
+        destination = group_card[0] if group_card else int(draft.author_id)
         try:
             sent = await bot.send_message(
-                int(draft.author_id),
+                destination,
                 message,
+                reply_parameters=ReplyParameters(group_card[1]) if group_card else None,
                 reply_markup=InlineKeyboardMarkup(
                     [
                         [
@@ -296,7 +324,11 @@ class TelegramEventApproval:
     ) -> None:
         replies = self._replies
         feedback = draft.returned_feedback
-        if replies is None or feedback is None or chat_id != int(draft.author_id):
+        if replies is None or feedback is None:
+            raise ValueError("author intake is not configured for this chat")
+        group_card = replies.group_card(draft.proposal_id)
+        destination = group_card[0] if group_card else int(draft.author_id)
+        if chat_id != destination:
             raise ValueError("author intake is not configured for this chat")
         if replies.get(chat_id, message_id) is not None:
             return
@@ -310,12 +342,23 @@ class TelegramEventApproval:
             "venue_code": event.venue_code,
             "channel": preview.channel,
             "public_contact": event.public_contact,
+            "speaker": event.speaker,
+            "game_system": event.game_system,
+            "difficulty": event.difficulty,
+            "preparation": event.preparation,
+            "open_seats": event.open_seats,
+            "venue_url": event.venue_url,
+            "description_highlight": event.description_highlight,
+            "dnd_emoji": {**event.dnd_emoji} if event.dnd_emoji else None,
             "payment_instructions": event.payment_instructions,
             "fee_kzt": event.fee_kzt,
             "participation": event.participation.value,
             "weekly_count": event.weekly_count,
             "cover_date_color": replies.draft_fields(draft.proposal_id, draft.revision - 1).get(
                 "cover_date_color"
+            ),
+            "cover_font": replies.draft_fields(draft.proposal_id, draft.revision - 1).get(
+                "cover_font"
             ),
             "cover_photo_id": replies.draft_fields(draft.proposal_id, draft.revision - 1).get(
                 "cover_photo_id"

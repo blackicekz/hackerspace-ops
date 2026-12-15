@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="../cover-fonts.css">
+  <title>Подземелья и хакеры</title>
+  <style>
+    body { margin: 0; color: #fff; background: #191218 url("plot.webp") center / cover;
+           font-family: "DejaVu Sans", sans-serif; }
+    .cover, .shade { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .cover { object-fit: cover; }
+    .cover[src=""] { display: none; }
+    .shade { background: linear-gradient(180deg, #140d15bf, #140d1530 35%, #140d15f5 88%); }
+    main { position: relative; box-sizing: border-box; height: 956px; padding: 64px 72px;
+           display: flex; flex-direction: column; justify-content: space-between; }
+    header, footer { display: flex; justify-content: space-between; align-items: baseline;
+                     gap: 24px; font-size: 26px; }
+    header strong { font-size: 23px; letter-spacing: .08em; text-transform: uppercase; }
+    article { margin-top: auto; margin-bottom: 30px; }
+    h1 { font: bold 63px/1.08 var(--cover-heading-font, "DejaVu Serif", serif); margin: 0; overflow-wrap: anywhere; }
+    p { font-size: 32px; margin: 18px 0 0; }
+    .game-info { font-size: 24px; }
+    .game-info:empty { display: none; }
+    footer { border-top: 1px solid #ffe2b966; padding-top: 24px; }
+    footer span { text-align: right; overflow-wrap: anywhere; }
+    .color-white { color: #fff; } .color-red { color: #ff8c94; }
+    .color-green { color: #b0d5b3; }
+  </style>
+</head>
+<body class="cover-font-{{Шрифт заголовка}}" data-width="956" data-height="956">
+  <img class="cover" src="{{Фото афиши}}" alt="">
+  <div class="shade"></div>
+  <main>
+    <header>
+      <strong>Подземелья и хакеры</strong>
+      <span class="color-{{Цвет даты}}" data-default="white" data-options="white|red|green">{{Дата}}</span>
+    </header>
+    <article>
+      <h1>{{Заголовок}}</h1>
+      <p>{{Подзаголовок}}</p>
+      <p class="game-info">{{Спикер}}</p>
+      <p class="game-info">{{Подтекст}}</p>
+    </article>
+    <footer><strong>{{Время}}</strong><span>{{Адрес}}</span></footer>
+  </main>
+</body>
+</html>

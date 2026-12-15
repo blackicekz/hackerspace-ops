@@ -24,6 +24,15 @@ class EventCodexTest(unittest.IsolatedAsyncioTestCase):
             "participation": "paid",
             "weekly_count": 1,
             "cover_date_color": None,
+            "dnd_emoji": None,
+            "cover_font": None,
+            "speaker": None,
+            "game_system": None,
+            "difficulty": None,
+            "preparation": None,
+            "open_seats": None,
+            "venue_url": None,
+            "description_highlight": None,
             "missing": ["ends_at", "venue", "fee_kzt", "payment_instructions"],
         }
         respond = Mock(

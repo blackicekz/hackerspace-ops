@@ -21,11 +21,23 @@ class EventPosterRenderer:
         self._cli_path = cli_path.resolve()
 
     async def __call__(
-        self, event: PublicEvent, date_color: str | None, photo: bytes | None = None
+        self,
+        event: PublicEvent,
+        date_color: str | None,
+        photo: bytes | None = None,
+        channel: str = "main",
+        font: str | None = None,
     ) -> bytes:
-        return await asyncio.to_thread(self._render, event, date_color, photo)
+        return await asyncio.to_thread(self._render, event, date_color, photo, channel, font)
 
-    def _render(self, event: PublicEvent, date_color: str | None, photo: bytes | None) -> bytes:
+    def _render(
+        self,
+        event: PublicEvent,
+        date_color: str | None,
+        photo: bytes | None,
+        channel: str,
+        font: str | None,
+    ) -> bytes:
         start = event.starts_at.astimezone(_ALMATY)
         end = event.ends_at.astimezone(_ALMATY)
         date = f"{start:%d/%m/%Y}"
@@ -37,16 +49,20 @@ class EventPosterRenderer:
             subtitle = "Донат по желанию"
         if event.weekly_count > 1:
             date = f"Старт {date}"
+        template = "event-dd" if channel == "dnd" else "event-default"
+        if channel != "dnd" and photo is not None and event.speaker:
+            template = "event-meetup"
         config = {
-            "template": "event-default",
+            "template": template,
             "Дата": date,
             "Время": interval,
             "Заголовок": event.title,
             "Подзаголовок": subtitle,
-            "Спикер": "",
-            "Подтекст": "",
+            "Спикер": event.speaker or "",
+            "Подтекст": event.game_system or "",
             "Адрес": event.venue,
             "Цвет даты": date_color or "white",
+            "Шрифт заголовка": font if font in {"sans", "serif", "mono"} else "default",
         }
         if photo is not None:
             with Image.open(BytesIO(photo), formats=["JPEG", "PNG", "WEBP"]) as source:

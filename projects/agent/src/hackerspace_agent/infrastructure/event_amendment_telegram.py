@@ -16,7 +16,11 @@ from telegram import Bot, CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from telegram.error import TelegramError
 
 from hackerspace_agent.adapters.event_codex import CodexEventExtractor
-from hackerspace_agent.infrastructure.event_caption import fits_photo_caption
+from hackerspace_agent.infrastructure.event_caption import (
+    editorial_warnings,
+    fits_photo_caption,
+    map_url,
+)
 from hackerspace_agent.infrastructure.event_dialogue_store import (
     EventApprovalReply,
     EventDialogueStore,
@@ -33,8 +37,10 @@ class TelegramEventAmendments:
         prepare: PrepareEventAmendment,
         apply: ApplyEventAmendment,
         extractor: CodexEventExtractor,
-        render: Callable[[PublicEvent, str | None, bytes | None], Awaitable[bytes]],
-        caption: Callable[[PublicEvent], str],
+        render: Callable[
+            [PublicEvent, str | None, bytes | None, str, str | None], Awaitable[bytes]
+        ],
+        caption: Callable[[PublicEvent, str], str],
         admins: Mapping[str, int],
         replies: EventDialogueStore,
         clock: Callable[[], datetime],
@@ -62,14 +68,19 @@ class TelegramEventAmendments:
         await self.notify_author(bot, current, summary, can_change=True)
         if current.draft.author_id == admin_id:
             return
+        key = (event_id, revision, f"admin-management:{admin_id}:{summary}")
+        if self._replies.author_notified(*key):
+            return
         try:
             await bot.send_message(
                 int(admin_id),
-                "Управление событием",
+                summary,
                 reply_markup=_button("Перенести или отменить", "change", event_id, str(revision)),
             )
         except TelegramError:
             _LOG.warning("Could not deliver event management card")
+            return
+        self._replies.save_author_notice(*key)
 
     async def notify_author(
         self,
@@ -298,6 +309,7 @@ class TelegramEventAmendments:
                     "ends_at": event.ends_at.isoformat(),
                     "venue": event.venue,
                     "venue_code": event.venue_code,
+                    "venue_url": event.venue_url,
                 },
             )
             scope = facts.get("scope")
@@ -328,7 +340,7 @@ class TelegramEventAmendments:
             replacement = None
             if kind is AmendmentKind.MOVE:
                 changed = _changed_event(event, facts)
-                caption = self._caption(changed)
+                caption = self._caption(changed, original.channel)
                 cover_ref = original.cover_ref
                 if current.post_ref is None and occurrence is None:
                     if not fits_photo_caption(caption):
@@ -523,7 +535,7 @@ class TelegramEventAmendments:
             f"{', '.join(dates)} · {time_and_place}" for time_and_place, dates in groups.items()
         )
         schedule_block = f"<b>Расписание серии</b>\n{escape(schedule)}"
-        caption = f"{self._caption(first)}\n\n{schedule_block}"
+        caption = f"{self._caption(first, original.channel)}\n\n{schedule_block}"
         if not fits_photo_caption(caption):
             brief = [
                 f"<b>{escape(first.title)}</b>",
@@ -544,12 +556,20 @@ class TelegramEventAmendments:
     ) -> bytes:
         preferences = self._replies.draft_fields(current.draft.proposal_id)
         color = preferences.get("cover_date_color")
+        font = preferences.get("cover_font")
         photo_id = preferences.get("cover_photo_id")
         photo = None
         if isinstance(photo_id, str):
             attachment = await bot.get_file(photo_id)
             photo = bytes(await attachment.download_as_bytearray())
-        return await self._render(event, color if isinstance(color, str) else None, photo)
+        assert current.draft.preview is not None
+        return await self._render(
+            event,
+            color if isinstance(color, str) else None,
+            photo,
+            current.draft.preview.channel,
+            font if isinstance(font, str) else None,
+        )
 
     async def _prompt(
         self,
@@ -603,9 +623,23 @@ class TelegramEventAmendments:
         if package.original_post_caption and package.notice:
             summary += f"\n\n<b>Правка исходного поста</b>\n{package.original_post_caption}"
             summary += f"\n\n<b>Отдельное сообщение</b>\n{escape(package.notice)}"
+        warnings = []
+        if revised is not None and revised.channel == "main":
+            phrase = revised.event.description_highlight
+            warnings = editorial_warnings(
+                package.series_caption or revised.caption,
+                has_emphasis=bool(phrase and phrase in revised.event.description),
+            )
+        if warnings:
+            summary += "\n\n<b>Замечания к оформлению</b>\n" + "\n".join(
+                f"• {escape(warning)}" for warning in warnings
+            )
         action = "mc" if admin else "ma"
+        label = "Применить изменение" if admin else "Передать на согласование"
+        if warnings:
+            label += " как есть"
         approval = InlineKeyboardButton(
-            "Применить изменение" if admin else "Передать на согласование",
+            label,
             callback_data=f"event:{action}:{package.event_id}:{package.amendment_id}",
         )
         withdraw = InlineKeyboardButton(
@@ -662,6 +696,8 @@ def _changed_event(original: PublicEvent, fields: Mapping[str, object]) -> Publi
     end = fields.get("ends_at")
     venue = fields.get("venue")
     code = fields.get("venue_code")
+    same_venue = venue in (None, original.venue) and code in (None, original.venue_code)
+    venue_url = map_url(fields.get("venue_url")) or (original.venue_url if same_venue else None)
     starts_at = datetime.fromisoformat(start) if isinstance(start, str) else original.starts_at
     ends_at = (
         datetime.fromisoformat(end)
@@ -676,4 +712,5 @@ def _changed_event(original: PublicEvent, fields: Mapping[str, object]) -> Publi
         ends_at=ends_at,
         venue=venue if isinstance(venue, str) else original.venue,
         venue_code=code if isinstance(code, str) else original.venue_code,
+        venue_url=venue_url,
     )

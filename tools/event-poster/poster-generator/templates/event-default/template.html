@@ -2,6 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
+  <link rel="stylesheet" href="../cover-fonts.css">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Регулярный ивент</title>
 
@@ -16,8 +17,8 @@
 
     /* Фоны */
     .bg-white {
-        background: repeating-linear-gradient(125deg, transparent 0 68px, #20292e 70px,
-            transparent 72px 140px), linear-gradient(145deg, #232d34, #111719 65%);
+        background: linear-gradient(180deg, #13191d50, #13191d18 35%, #13191db8),
+            url("blackice.webp") center / cover;
     }
 
     .bg-green {
@@ -31,7 +32,7 @@
     .color-green { color: #7A9A85; }
 
     .title {
-      font-family: 'DejaVu Sans Condensed', 'DejaVu Sans', sans-serif;
+      font-family: var(--cover-heading-font, 'DejaVu Sans Condensed', 'DejaVu Sans', sans-serif);
       font-weight: 700;
       font-size: 64px;
       line-height: 1.08;
@@ -117,7 +118,7 @@
     }
   </style>
 </head>
-<body class="bg-{{Фон}}" data-default="white" data-options="white|green" data-width="957" data-height="701">
+<body class="bg-{{Фон}} cover-font-{{Шрифт заголовка}}" data-default="white" data-options="white|green" data-width="957" data-height="701">
   <img class="cover-photo" src="{{Фото афиши}}" alt=""/>
   <div class="poster">
     <div class="header">

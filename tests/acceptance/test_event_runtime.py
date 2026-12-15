@@ -42,6 +42,32 @@ class EventRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 Path("/unused/key.json"), "https://www.googleapis.com/auth/calendar.events"
             )
 
+    async def test_private_text_without_event_intent_reaches_budget(self) -> None:
+        budget = AsyncMock()
+        intake = MagicMock()
+        intake.matches.return_value = False
+        intake.route_private = AsyncMock(return_value=False)
+        app = build_application("123456:test-token", -123, budget=budget, event_intake=intake)
+        bot = MagicMock()
+        update = Update.de_json(
+            {
+                "update_id": 1,
+                "message": {
+                    "message_id": 1,
+                    "date": 0,
+                    "text": "Я отдал Николаю 40000 наличными",
+                    "chat": {"id": 999, "type": "private"},
+                    "from": {"id": 999, "first_name": "Resident", "is_bot": False},
+                },
+            },
+            bot,
+        )
+        assert update is not None
+        handler = next(handler for handler in app.handlers[0] if handler.check_update(update))
+        await handler.callback(update, MagicMock(bot=bot))
+        intake.route_private.assert_awaited_once_with(update.message, bot)
+        budget.handle.assert_awaited_once_with(update, bot)
+
     async def test_public_lookup_uses_confirmed_occurrences_in_a_different_chat(self) -> None:
         with TemporaryDirectory() as directory:
             database = Path(directory) / "events.sqlite"
