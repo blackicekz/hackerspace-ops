@@ -134,6 +134,24 @@ _INSTRUCTIONS = (
 )
 
 
+_REVISION_INSTRUCTIONS = (
+    " For revisions, changed_fields is the list of fields affected by the author's newest "
+    "message. Include fields explicitly requested or directly implied by the change, such as "
+    "starts_at and ends_at when moving a date, venue_code and venue when changing rooms, "
+    "or description_highlight when rewriting the description. Feedback is context only. "
+    "Do not include other fields even when a default would differ or their values could be "
+    "rewritten. In particular, a prose or cover edit never reopens confirmed admission, "
+    "availability, dates, venue, channel or booking. "
+    "For a change to admission, include only the price or payment fields affected by it. "
+    "Use null for an affected field only when the author asks to remove it or the new "
+    "value really needs clarification. An existing optional field being unmentioned does not "
+    "mean it was removed. To change an individual D&D emoji, use dnd_emoji.<slot> in "
+    "changed_fields and return the new value in that slot of dnd_emoji, or null to restore "
+    "its default. Use dnd_emoji alone only for a whole-set replacement or reset. "
+    "List missing only for affected fields still needing clarification."
+)
+
+
 class CodexEventExtractor:
     def __init__(
         self,
@@ -182,7 +200,48 @@ class CodexEventExtractor:
             {"message": message, "current_draft": current, "local_now": local_now},
             ensure_ascii=False,
         )
-        return await self._structured(prompt, "event_draft", self._draft_fields, _INSTRUCTIONS)
+        if not current:
+            return await self._structured(prompt, "event_draft", self._draft_fields, _INSTRUCTIONS)
+
+        editable = set(self._draft_fields) - {"missing"}
+        emoji_slots = {f"dnd_emoji.{slot}" for slot in DND_EMOJI_DEFAULTS}
+        allowed_changes: list[Json] = [*sorted(editable | emoji_slots)]
+        fields: dict[str, Json] = {
+            **self._draft_fields,
+            "changed_fields": {
+                "type": "array",
+                "items": {"type": "string", "enum": allowed_changes},
+            },
+        }
+        result = await self._structured(
+            prompt, "event_revision", fields, _INSTRUCTIONS + _REVISION_INSTRUCTIONS
+        )
+        changed = result.get("changed_fields")
+        if not isinstance(changed, list):
+            return current
+        requested = {key for key in changed if isinstance(key, str)}
+        updated = current | {key: result[key] for key in requested & editable}
+
+        if requested & emoji_slots and "dnd_emoji" not in requested:
+            before = current.get("dnd_emoji")
+            after = result.get("dnd_emoji")
+            emojis = dict(before) if isinstance(before, dict) else {}
+            for key in requested & emoji_slots:
+                slot = key.removeprefix("dnd_emoji.")
+                emojis[slot] = after.get(slot) if isinstance(after, dict) else None
+            updated["dnd_emoji"] = emojis
+
+        previous_missing = current.get("missing")
+        new_missing = result.get("missing")
+        missing: list[Json] = []
+        if isinstance(previous_missing, list):
+            missing.extend(
+                key for key in previous_missing if isinstance(key, str) and key not in requested
+            )
+        if isinstance(new_missing, list):
+            missing.extend(key for key in new_missing if isinstance(key, str) and key in requested)
+        updated["missing"] = missing
+        return updated
 
     async def approves(self, message: str, action: str) -> bool:
         prompt = json.dumps({"message": message, "role": action}, ensure_ascii=False)
