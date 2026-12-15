@@ -2,6 +2,11 @@ name: deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      prebuilt_bot:
+        description: Use a bot image already loaded on the VPS and tagged with this commit SHA
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -106,11 +111,20 @@ jobs:
               job_env.write(f"COMPOSE_FILE={compose}\n")
           PY
 
-      - name: Build bot image
+      - name: Prepare deployment images
         working-directory: ${{ env.DEPLOY_DIR }}
+        env:
+          PREBUILT_BOT: ${{ inputs.prebuilt_bot }}
         run: |
           docker compose config --quiet
-          docker compose build bot budget-exporter
+          if [ "$PREBUILT_BOT" = true ]; then
+            image="blackice-events-release:$GITHUB_SHA"
+            docker image inspect "$image" --format '{{.Id}} {{.Os}}/{{.Architecture}}'
+            docker tag "$image" "$(docker compose config --images bot)"
+            docker compose build budget-exporter
+          else
+            docker compose build bot budget-exporter
+          fi
 
       - name: Verify mounted credentials, existing journal and event runtime
         working-directory: ${{ env.DEPLOY_DIR }}
