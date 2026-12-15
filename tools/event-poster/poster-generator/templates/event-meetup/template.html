@@ -5,14 +5,14 @@
   <link rel="stylesheet" href="../cover-fonts.css">
   <title>Доклад Black Ice</title>
   <style>
-    body { margin: 0; color: #fff; background: linear-gradient(#151d2170, #151d21d9), url("blackice.webp") center / cover; font-family: "DejaVu Sans", sans-serif; }
+    body { margin: 0; color: #fff; background: linear-gradient(#151d2170, #151d21d9), url("blackice.webp") center / cover; font-family: "Inter Light", "DejaVu Sans", sans-serif; }
     main { box-sizing: border-box; height: 956px; padding: 52px 64px; display: grid;
            grid-template-rows: auto 1fr auto; gap: 36px; }
-    header, footer { display: flex; justify-content: space-between; gap: 24px; font-size: 28px; }
-    header strong { font-size: 25px; letter-spacing: .12em; }
+    footer { display: flex; justify-content: space-between; gap: 24px; font-size: 28px; }
+    header { font-size: 28px; }
     .content { display: grid; grid-template-columns: 42% 1fr; align-items: center; gap: 38px; }
-    img { width: 100%; height: 520px; object-fit: cover; border-radius: 8px; }
-    h1 { font-family: var(--cover-heading-font, "DejaVu Sans", sans-serif); font-size: 49px; line-height: 1.06; margin: 0; overflow-wrap: anywhere; }
+    .content img { width: 100%; height: 520px; object-fit: cover; border-radius: 8px; }
+    h1 { font-family: var(--cover-heading-font, "Pobeda", "DejaVu Sans", sans-serif); font-size: 60px; line-height: 1.06; margin: 0; overflow-wrap: anywhere; }
     p { font-size: 29px; margin: 18px 0 0; overflow-wrap: anywhere; }
     .speaker { color: #b9d9c8; font-weight: bold; }
     footer { border-top: 1px solid #53656a; padding-top: 26px; }
@@ -23,12 +23,16 @@
 </head>
 <body class="cover-font-{{Шрифт заголовка}}" data-width="956" data-height="956">
   <main>
-    <header><strong>ЧЁРНЫЙ ЛЁД</strong><span class="color-{{Цвет даты}}" data-default="white" data-options="white|red|green">{{Дата}}</span></header>
+    <header class="poster-brand">
+      <img class="brand-name" src="../brand/text-logo-blackice.png" alt="Black Ice hackerspace">
+      <img class="brand-mark" src="../brand/logo-white.png" alt="">
+      <span class="brand-date color-{{Цвет даты}}" data-default="white" data-options="white|red|green">{{Дата}}</span>
+    </header>
     <div class="content">
       <img src="{{Фото афиши}}" alt="">
       <article><h1>{{Заголовок}}</h1><p class="speaker">{{Спикер}}</p><p>{{Подзаголовок}}</p></article>
     </div>
-    <footer><strong>{{Время}}</strong><span>{{Адрес}}</span></footer>
+    <footer><strong>{{Время}}</strong><span class="poster-address">{{Адрес}}</span></footer>
   </main>
 </body>
 </html>

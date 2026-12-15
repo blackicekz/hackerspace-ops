@@ -30,3 +30,5 @@ Each layout sets a default headline face. The general poster uses DejaVu Sans
 Condensed, the portrait poster uses DejaVu Sans, and the D&D poster uses DejaVu
 Serif. The author or agent can pick a sans-serif, serif, or monospace headline.
 Choosing the default restores the layout's original face. Details use DejaVu Sans.
+
+The shared `poster-generator/templates/brand/` assets come from the existing Black Ice poster-generator templates. Pobeda is the default headline face. On-site covers show the Black Ice street address, and off-site covers show the organizer’s supplied venue.

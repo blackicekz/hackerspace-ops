@@ -6,18 +6,19 @@
   <title>Подземелья и хакеры</title>
   <style>
     body { margin: 0; color: #fff; background: #191218 url("plot.webp") center / cover;
-           font-family: "DejaVu Sans", sans-serif; }
+           font-family: "Inter Light", "DejaVu Sans", sans-serif; }
     .cover, .shade { position: absolute; inset: 0; width: 100%; height: 100%; }
     .cover { object-fit: cover; }
     .cover[src=""] { display: none; }
     .shade { background: linear-gradient(180deg, #140d15bf, #140d1530 35%, #140d15f5 88%); }
     main { position: relative; box-sizing: border-box; height: 956px; padding: 64px 72px;
            display: flex; flex-direction: column; justify-content: space-between; }
-    header, footer { display: flex; justify-content: space-between; align-items: baseline;
+    footer { display: flex; justify-content: space-between; align-items: baseline;
                      gap: 24px; font-size: 26px; }
+    header { font-size: 26px; }
     header strong { font-size: 23px; letter-spacing: .08em; text-transform: uppercase; }
     article { margin-top: auto; margin-bottom: 30px; }
-    h1 { font: bold 63px/1.08 var(--cover-heading-font, "DejaVu Serif", serif); margin: 0; overflow-wrap: anywhere; }
+    h1 { font: bold 63px/1.08 var(--cover-heading-font, "Pobeda", "DejaVu Serif", serif); margin: 0; overflow-wrap: anywhere; }
     p { font-size: 32px; margin: 18px 0 0; }
     .game-info { font-size: 24px; }
     .game-info:empty { display: none; }
@@ -31,9 +32,10 @@
   <img class="cover" src="{{Фото афиши}}" alt="">
   <div class="shade"></div>
   <main>
-    <header>
+    <header class="poster-brand">
       <strong>Подземелья и хакеры</strong>
-      <span class="color-{{Цвет даты}}" data-default="white" data-options="white|red|green">{{Дата}}</span>
+      <img class="brand-mark" src="../brand/logo-white.png" alt="Black Ice">
+      <span class="brand-date color-{{Цвет даты}}" data-default="white" data-options="white|red|green">{{Дата}}</span>
     </header>
     <article>
       <h1>{{Заголовок}}</h1>
@@ -41,7 +43,7 @@
       <p class="game-info">{{Спикер}}</p>
       <p class="game-info">{{Подтекст}}</p>
     </article>
-    <footer><strong>{{Время}}</strong><span>{{Адрес}}</span></footer>
+    <footer><strong>{{Время}}</strong><span class="poster-address">{{Адрес}}</span></footer>
   </main>
 </body>
 </html>

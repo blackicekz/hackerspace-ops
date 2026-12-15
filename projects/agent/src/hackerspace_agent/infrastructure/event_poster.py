@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 from hackerspace_backend.domain.event_proposal import Participation, PublicEvent
 from PIL import Image
 
+from hackerspace_agent.resources import BLACK_ICE_STREET_ADDRESS
+
 _ALMATY = ZoneInfo("Asia/Almaty")
 _RENDER_LOCK = Lock()
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -52,6 +54,9 @@ class EventPosterRenderer:
         template = "event-dd" if channel == "dnd" else "event-default"
         if channel != "dnd" and photo is not None and event.speaker:
             template = "event-meetup"
+        address = event.venue
+        if event.venue_code not in (None, "off-site"):
+            address = f"г. Алматы\n{BLACK_ICE_STREET_ADDRESS}"
         config = {
             "template": template,
             "Дата": date,
@@ -60,7 +65,7 @@ class EventPosterRenderer:
             "Подзаголовок": subtitle,
             "Спикер": event.speaker or "",
             "Подтекст": event.game_system or "",
-            "Адрес": event.venue,
+            "Адрес": address,
             "Цвет даты": date_color or "white",
             "Шрифт заголовка": font if font in {"sans", "serif", "mono"} else "default",
         }
