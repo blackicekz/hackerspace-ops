@@ -10,6 +10,7 @@ _EVENT_TEXT_FIELDS = (
     "description",
     "starts_at",
     "ends_at",
+    "local_date",
     "start_local_time",
     "end_local_time",
     "venue",
@@ -65,9 +66,12 @@ _INSTRUCTIONS = (
     "Exclude internal remarks from public fields. Interpret dates relative to the local time in "
     "Asia/Almaty, and return ISO 8601 timestamps with offsets. For an unclear or missing "
     "value return null and include the field name in missing if needed to publish. "
-    "Preserve known local clock times in start_local_time and end_local_time as HH:MM, "
-    "even if the calendar date is unresolved. When the author supplies just a date, "
-    "combine it with those existing times to populate starts_at and ends_at. "
+    "Resolve the calendar day independently of clock times. Store it in local_date as "
+    "YYYY-MM-DD as soon as known, including an unambiguous relative day such as next Sunday. "
+    "Preserve known clock times as HH:MM. Calculate end_local_time from a given start "
+    "and duration. A later explicit end time supersedes the earlier duration. Use "
+    "the saved local_date and clocks to populate starts_at and ends_at when both are known. "
+    "If only the date is unknown, list local_date as missing. "
     "Set venue_code: hall (холл), meetup-room (митапхана), dnd-room (дндшная), "
     "museum (музей), kitchen (кухня), snack-bar (закусочная), whole-space (весь спейс), "
     "or off-site (outside the hackerspace). For a new D&D or other tabletop RPG game "
@@ -137,7 +141,7 @@ _INSTRUCTIONS = (
 _REVISION_INSTRUCTIONS = (
     " For revisions, changed_fields is the list of fields affected by the author's newest "
     "message. Include fields explicitly requested or directly implied by the change, such as "
-    "starts_at and ends_at when moving a date, venue_code and venue when changing rooms, "
+    "local_date, starts_at and ends_at when moving a date, or venue_code and venue. "
     "or description_highlight when rewriting the description. Feedback is context only. "
     "Do not include other fields even when a default would differ or their values could be "
     "rewritten. In particular, a prose or cover edit never reopens confirmed admission, "

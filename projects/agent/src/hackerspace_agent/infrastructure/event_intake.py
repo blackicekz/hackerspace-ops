@@ -1,5 +1,5 @@
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from html import escape
 from logging import getLogger
 from re import IGNORECASE, search
@@ -329,6 +329,7 @@ class TelegramEventIntake:
             and parent.photo
         ):
             cover_photo = parent.photo[-1].file_id
+        fields = _resolve_event_times(fields)
         continuation = dict(fields)
         if feedback := state.fields.get("review_feedback"):
             continuation["review_feedback"] = feedback
@@ -498,10 +499,61 @@ def _participation(fields: dict[str, Json]) -> Participation:
     return Participation(mode) if isinstance(mode, str) else Participation.PAID
 
 
+def _resolve_event_times(fields: dict[str, Json]) -> dict[str, Json]:
+    local_date = fields.get("local_date")
+    if not isinstance(local_date, str):
+        return fields
+    try:
+        day = date.fromisoformat(local_date)
+    except ValueError:
+        return fields
+    resolved: dict[str, Json] = {}
+    for field, clock_field in (("starts_at", "start_local_time"), ("ends_at", "end_local_time")):
+        clock = fields.get(clock_field)
+        if fields.get(field) or not isinstance(clock, str):
+            continue
+        try:
+            instant = datetime.combine(day, time.fromisoformat(clock), _ALMATY)
+            start = resolved.get("starts_at", fields.get("starts_at"))
+            if field == "ends_at" and isinstance(start, str):
+                parsed_start = datetime.fromisoformat(start)
+                if parsed_start.tzinfo is not None and instant < parsed_start:
+                    instant += timedelta(days=1)
+        except ValueError:
+            continue
+        resolved[field] = instant.isoformat()
+    if not resolved:
+        return fields
+    missing = fields.get("missing")
+    return (
+        fields
+        | resolved
+        | {
+            "missing": [
+                key
+                for key in missing
+                if isinstance(key, str) and key not in resolved and key != "local_date"
+            ]
+            if isinstance(missing, list)
+            else [],
+        }
+    )
+
+
 def _missing_fields(fields: dict[str, Json]) -> list[str]:
     reported = fields.get("missing")
     reported = reported if isinstance(reported, list) else []
     missing = [label for key, label in _FIELDS.items() if not fields.get(key) or key in reported]
+    if not fields.get("local_date") and (
+        "local_date" in reported
+        or (
+            fields.get("start_local_time")
+            and fields.get("end_local_time")
+            and not fields.get("starts_at")
+        )
+    ):
+        missing = [label for label in missing if label not in {"начало", "окончание"}]
+        missing.append("дату события")
     if not isinstance(fields.get("channel"), str) or "channel" in reported:
         missing.append("канал для анонса")
     if "weekly_count" in reported or (

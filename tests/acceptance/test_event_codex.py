@@ -15,6 +15,7 @@ class EventCodexTest(unittest.IsolatedAsyncioTestCase):
             "description": "Собираем простую схему",
             "starts_at": "2026-12-17T19:00:00+05:00",
             "ends_at": None,
+            "local_date": None,
             "start_local_time": "19:00",
             "end_local_time": None,
             "venue": None,
