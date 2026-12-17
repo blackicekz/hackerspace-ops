@@ -226,6 +226,9 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
     async def test_return_retires_old_approval_and_recovers_delivery_to_author(self) -> None:
         await self._replay("main", 702, 703, return_for_edits=True)
 
+    async def test_admin_can_return_announcement_without_replying_to_card(self) -> None:
+        await self._replay("dnd", 703, 702, return_for_edits=True, unthreaded_review=True)
+
     async def test_return_notice_button_restores_a_lost_message_binding(self) -> None:
         await self._replay("main", 702, 703, return_for_edits=True, recover_via_button=True)
 
@@ -244,6 +247,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
         *,
         schedule: bool = False,
         return_for_edits: bool = False,
+        unthreaded_review: bool = False,
         recover_via_button: bool = False,
         series: bool = False,
         live: bool = False,
@@ -271,6 +275,8 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
             "Верни на доработку. Укажи, что всё оборудование выдаём на месте. "
             "Внутреннее замечание RETURN-PRIVATE."
         )
+        if unthreaded_review:
+            feedback = "Картинка не подходит"
         if return_for_edits:
             steps[4]["text"] = feedback
             steps.extend(
@@ -403,6 +409,8 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
                         }
                     ]
                 }
+            if unthreaded_review and source.get("active_reviews"):
+                self.assertEqual(expected["title"], source["active_reviews"][0]["title"])
             inputs.append(source["message"])
             self.assertNotIn("synthetic-cover", str(source))
             if reason := source.get("current_draft", {}).get("review_feedback"):
@@ -646,7 +654,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
                 await callback.callback(update, context)
                 bot.answer_callback_query.assert_awaited_once()
             else:
-                await turn(4, raw_message(admin, 17))
+                await turn(4, None if unthreaded_review else raw_message(admin, 17))
             if return_for_edits:
                 self.assertIn("Не удалось уведомить автора", bot.send_message.await_args.args[1])
                 with self.assertRaises(ValueError):

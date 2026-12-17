@@ -92,6 +92,16 @@ class EventDialogueStore:
             ).fetchone()
         return EventApprovalReply(*row) if row is not None else None
 
+    def admin_reviews(self, chat_id: int) -> list[EventApprovalReply]:
+        with closing(sqlite3.connect(self._path)) as db:
+            rows = db.execute(
+                "SELECT action, proposal_id, revision FROM event_approval_reply "
+                "WHERE chat_id = ? AND action = 'admin' "
+                "GROUP BY action, proposal_id, revision ORDER BY MAX(message_id) DESC",
+                (chat_id,),
+            ).fetchall()
+        return [EventApprovalReply(*row) for row in rows]
+
     def approval_delivered(self, chat_id: int, target: EventApprovalReply) -> bool:
         with closing(sqlite3.connect(self._path)) as db:
             row = db.execute(
