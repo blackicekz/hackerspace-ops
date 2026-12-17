@@ -291,6 +291,7 @@ class EventDialogueTest(unittest.IsolatedAsyncioTestCase):
             "title": expected["title"],
             "description": expected["description"],
             "starts_at": "2026-12-17T19:00:00+05:00",
+            "local_date": None,
             "start_local_time": "19:00",
             "end_local_time": None,
             "ends_at": None,

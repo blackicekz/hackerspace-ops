@@ -7,7 +7,12 @@ from urllib.request import Request
 
 from hackerspace_agent.budget_loop import Json
 from hackerspace_agent.infrastructure.event_caption import editorial_warnings
-from hackerspace_agent.infrastructure.event_intake import _caption, _missing_fields, _public_event
+from hackerspace_agent.infrastructure.event_intake import (
+    _caption,
+    _missing_fields,
+    _public_event,
+    _resolve_event_times,
+)
 from hackerspace_backend.adapters.event_google_calendar import GoogleEventCalendar
 from hackerspace_backend.adapters.event_sqlite import SqliteEventProposalStore
 from hackerspace_backend.application.prepare_event import PrepareEvent
@@ -15,6 +20,27 @@ from hackerspace_backend.domain.event_proposal import EventPreview
 
 
 class EventParticipationTest(unittest.IsolatedAsyncioTestCase):
+    def test_date_and_clocks_can_arrive_in_separate_messages(self) -> None:
+        fields: dict[str, Json] = {
+            "title": "Морг-Борк",
+            "description": "Городское фэнтези",
+            "channel": "dnd",
+            "venue": "Дндшная",
+            "venue_code": "dnd-room",
+            "participation": "paid",
+            "fee_kzt": 4000,
+            "starts_at": None,
+            "ends_at": None,
+            "start_local_time": "19:00",
+            "end_local_time": "22:00",
+            "missing": ["starts_at", "ends_at"],
+        }
+        self.assertEqual(["дату события"], _missing_fields(fields))
+        completed = _resolve_event_times(fields | {"local_date": "2026-12-20"})
+        self.assertEqual([], _missing_fields(completed))
+        self.assertEqual("2026-12-20T19:00:00+05:00", completed["starts_at"])
+        self.assertEqual("2026-12-20T22:00:00+05:00", completed["ends_at"])
+
     def test_dnd_caption_matches_channel_layout(self) -> None:
         event = _public_event(
             {
