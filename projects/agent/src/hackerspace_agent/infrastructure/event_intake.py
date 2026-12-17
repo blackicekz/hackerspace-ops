@@ -115,6 +115,30 @@ class TelegramEventIntake:
         text = (message.text or "").strip()
         if user is None or user.is_bot or not text or message.effective_attachment:
             return False
+        if message.chat_id == user.id and message.reply_to_message is None:
+            now = self._clock().astimezone(_ALMATY)
+            reviews = self._approve.active_reviews(user.id, now)
+            if reviews:
+                decision = await self._extract.admin_decision(
+                    text, now.isoformat(), [context for _, context in reviews]
+                )
+                action = decision.get("action")
+                if action != "other":
+                    if len(reviews) > 1:
+                        await message.reply_text(
+                            "На проверке несколько анонсов. Ответьте на нужную карточку."
+                        )
+                    else:
+                        target, context = reviews[0]
+                        if action == "unclear":
+                            await message.reply_text(
+                                f"Речь об анонсе «{context['title']}». Что с ним сделать?"
+                            )
+                        else:
+                            await self._approve.apply_admin_decision(
+                                target, user.id, message.chat_id, bot, text, decision
+                            )
+                    return True
         state = self._replies.latest(message.chat_id)
         draft = (
             self._prepare.current_author_draft(state.proposal_id, str(user.id))

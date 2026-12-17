@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from hackerspace_backend.application.event_store import PublicationStatus
 from hackerspace_backend.application.prepare_event import PrepareEvent
 from hackerspace_backend.application.publish_event import EventPublicationResult, PublishEvent
 from hackerspace_backend.domain.event_proposal import EventPreview, EventProposalDraft
@@ -199,6 +200,46 @@ class TelegramEventApproval:
         if self._amendments is None or not result.post_ref or result.cancelled:
             await bot.send_message(chat_id, _result_message(result))
         await self._offer_change(bot, target, actor_id, result)
+
+    def active_reviews(
+        self, actor_id: int, now: datetime
+    ) -> list[tuple[EventApprovalReply, dict[str, Json]]]:
+        if self._replies is None or actor_id not in self._admin_chats.values():
+            return []
+        reviews: list[tuple[EventApprovalReply, dict[str, Json]]] = []
+        for target in self._replies.admin_reviews(actor_id):
+            try:
+                current = self._publish.inspect_approved(
+                    target.proposal_id, target.revision, str(actor_id)
+                )
+            except ValueError:
+                continue
+            if (
+                current.status
+                not in (
+                    PublicationStatus.DRAFT,
+                    PublicationStatus.CALENDAR_PENDING,
+                    PublicationStatus.CALENDAR_CONFIRMED,
+                )
+                or now >= current.next_publication_cutoff
+            ):
+                continue
+            preview = current.draft.preview
+            assert preview is not None
+            reviews.append(
+                (
+                    target,
+                    {
+                        "title": preview.event.title,
+                        "caption": preview.caption,
+                        "open_question": current.open_question,
+                        "publish_at": current.publish_at.isoformat()
+                        if current.publish_at
+                        else None,
+                    },
+                )
+            )
+        return reviews
 
     async def apply_admin_decision(
         self,

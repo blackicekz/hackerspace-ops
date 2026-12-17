@@ -261,14 +261,27 @@ class CodexEventExtractor:
         )
         return result["approve"] is True
 
-    async def admin_decision(self, message: str, local_now: str) -> dict[str, Json]:
+    async def admin_decision(
+        self, message: str, local_now: str, reviews: list[dict[str, Json]] | None = None
+    ) -> dict[str, Json]:
         return await self._structured(
-            json.dumps({"message": message, "local_now": local_now}, ensure_ascii=False),
+            json.dumps(
+                {"message": message, "local_now": local_now, "active_reviews": reviews},
+                ensure_ascii=False,
+            ),
             "event_admin_decision",
             {
                 "action": {
                     "type": "string",
-                    "enum": ["publish_now", "schedule", "pause", "close", "return", "unclear"],
+                    "enum": [
+                        "publish_now",
+                        "schedule",
+                        "pause",
+                        "close",
+                        "return",
+                        "unclear",
+                        "other",
+                    ],
                 },
                 "publish_at": {"type": ["string", "null"]},
             },
@@ -278,8 +291,13 @@ class CodexEventExtractor:
             "as ISO 8601 with offset. Use Asia/Almaty by default. If day or time is missing "
             "return unclear. An open question or a request to hold publication is pause. "
             "Explicitly resolving all questions without changing the approved package is close. "
-            "Explicit requests to return the proposal to its author for edits are return. "
-            "Ambiguous replies are unclear.",
+            "Requests for edits and negative editorial feedback about the announcement or "
+            "cover (e.g. «Картинка не подходит») are return. A request to hold rather than "
+            "revise is pause. When active_reviews is supplied, the message may refer to an "
+            "active review without naming it. Return other for a separate event proposal, "
+            "finance, casual chat, references to entirely different events or unrelated text. "
+            "Never interpret a bare affirmation as permission to publish. Ambiguous "
+            "review-related messages are unclear.",
         )
 
     async def amendment(
