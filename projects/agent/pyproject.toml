@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "hackerspace-ops-agent"
 version = "0.1.0"
 requires-python = ">=3.13"
-dependencies = ["python-telegram-bot==22.8"]
+dependencies = ["markdown-it-py==4.0.0", "python-telegram-bot==22.8"]
 
 [project.scripts]
 hackerspace-ops-agent = "hackerspace_agent.__main__:main"
