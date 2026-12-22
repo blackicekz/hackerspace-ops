@@ -13,6 +13,7 @@ from telegram.error import TelegramError
 
 from hackerspace_agent.budget_loop import BudgetLoop, Json, Request
 from hackerspace_agent.budget_trace import trace
+from hackerspace_agent.infrastructure.telegram_markdown import send_markdown
 
 RENT = Decimal(650_000)
 LOCAL_TZ = ZoneInfo("Asia/Almaty")
@@ -149,7 +150,7 @@ class Fundraising:
                 prefix = body[:suffix_at].encode("utf-16-le")[:budget]
                 body = prefix.decode("utf-16-le", errors="ignore").rstrip() + "…" + suffix
             post = body + footer
-            message = await bot.send_message(self._chat_id, post)
+            message = await send_markdown(bot.send_message, post, self._chat_id)
             self._store.record_group_context(
                 self._chat_id, message.message_id, "assistant", post, None if manual else slot
             )

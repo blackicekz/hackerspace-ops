@@ -35,6 +35,7 @@ from hackerspace_agent.infrastructure.budget_bridge import BudgetBridge
 from hackerspace_agent.infrastructure.budget_group import GroupBudgetBridge
 from hackerspace_agent.infrastructure.contribution_posts import ContributionPosts
 from hackerspace_agent.infrastructure.fundraising import LOCAL_TZ, Fundraising
+from hackerspace_agent.infrastructure.telegram_markdown import send_markdown
 
 _LOG = logging.getLogger(__name__)
 _NOTICE = (
@@ -200,15 +201,19 @@ class TelegramBudget:
             else encoded[:1998].decode("utf-16-le", errors="ignore").rstrip() + "…"
         )
         try:
-            reply = await message.reply_photo(
-                InputFile(photo, filename="black-ice-budget.png"), caption=caption, do_quote=quote
+            reply = await send_markdown(
+                message.reply_photo,
+                caption,
+                InputFile(photo, filename="black-ice-budget.png"),
+                caption=True,
+                do_quote=quote,
             )
             trace("telegram.report_photo_delivered")
             return reply, caption
         except TelegramError as error:
             trace("telegram.report_photo_error", level=logging.WARNING, error=error)
             fallback = f"{caption}\nГрафик не удалось отправить."
-            return await message.reply_text(fallback, do_quote=quote), fallback
+            return await send_markdown(message.reply_text, fallback, do_quote=quote), fallback
 
     def observe_resident_group(self, update: Update) -> None:
         membership = update.chat_member
@@ -364,8 +369,8 @@ class TelegramBudget:
                 )
             else:
                 delivered_text = result.reply
-                reply = await message.reply_text(
-                    delivered_text, disable_web_page_preview=True, do_quote=True
+                reply = await send_markdown(
+                    message.reply_text, delivered_text, disable_web_page_preview=True, do_quote=True
                 )
             self._store.record_group_exchange(
                 message.chat_id,
@@ -518,7 +523,7 @@ class TelegramBudget:
             chunk_size = 2000 if len(result.reply) > 3000 else 3000
             for offset in range(0, len(result.reply), chunk_size):
                 chunk = result.reply[offset : offset + chunk_size]
-                reply = await message.reply_text(chunk)
+                reply = await send_markdown(message.reply_text, chunk)
                 self._store.record_chat_message(
                     reply.chat_id,
                     reply.message_id,
@@ -806,7 +811,9 @@ class TelegramBudget:
                 if not body or not self._store.claim_confirmation_notice(payment.id):
                     continue
                 try:
-                    delivered = await bot.send_message(case.submitted_by, body[:3000])
+                    delivered = await send_markdown(
+                        bot.send_message, body[:3000], case.submitted_by
+                    )
                 except TelegramError as error:
                     trace(
                         "confirmation_notice.delivery_error",
