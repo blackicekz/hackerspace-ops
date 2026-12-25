@@ -75,7 +75,7 @@ another expense.
 | `record_claim` | Records a provisional receipt, using attached facts when present. Can link the onward transfer from an intermediary. |
 | `record_cash_claim` | Records actual cash handed to the accountant as a resident's claim. |
 | `record_intermediary_transfer` | Issues a route reference without recording funds received by Black Ice. |
-| `record_allocation` | Proposes a complete split or records the accountant's agreement. |
+| `record_allocation` | Proposes a split or records the accountant's agreement. For an explicitly self-directed contribution from the payment submitter, pass `resident_id: "self"`. The backend binds this to the authenticated submitter even when membership lookup is unavailable. This does not verify membership, grant any other capability, or bypass accountant confirmation. Do not use `self` when the beneficiary is unclear or on another person's payment. |
 | `record_known_receipt` | Records the accountant's report of a received transfer. A repeated attachment can resolve the existing claim. |
 | `select_payment` | Allows the accountant to bind an explicit payment ID to the current turn without changing payment status. |
 | `confirm_receipt` | Records the accountant's confirmation for the bound payment. |

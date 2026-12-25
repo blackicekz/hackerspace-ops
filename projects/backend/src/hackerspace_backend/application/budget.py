@@ -468,7 +468,7 @@ class Budget:
     ) -> BudgetCase:
         case = self._repository.get(self._bound_id(turn))
         self._check_case_access(turn, case)
-        normalized = tuple(self._identify_beneficiary(turn, line) for line in lines)
+        normalized = tuple(self._identify_beneficiary(turn, case, line) for line in lines)
         if self._tariffs and any(
             line.tariff_version_id is not None and line.tariff_version_id not in self._tariffs
             for line in normalized
@@ -494,9 +494,15 @@ class Budget:
             else None,
         )
 
-    def _identify_beneficiary(self, turn: BudgetTurn, line: AllocationLine) -> AllocationLine:
+    def _identify_beneficiary(
+        self, turn: BudgetTurn, case: BudgetCase, line: AllocationLine
+    ) -> AllocationLine:
         if line.purpose is not Purpose.CONTRIBUTION:
             return line
+        if line.resident_id == "self":
+            if turn.actor_id != case.submitted_by:
+                raise ValueError("identify the beneficiary explicitly for another person's payment")
+            return replace(line, resident_id=str(turn.actor_id))
         if line.resident_id and line.resident_id.startswith("@"):
             resident = self._repository.resident_by_username(line.resident_id[1:])
             if resident is None:

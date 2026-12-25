@@ -725,6 +725,50 @@ class BudgetApiTest(unittest.TestCase):
         self.assertNotEqual(first.payment.id, distinct.payment.id)
         self.assertEqual(2, len(SqliteBudgetStore(self.path).snapshot()))
 
+    def test_explicit_own_contribution_survives_missing_membership_lookup(self) -> None:
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "submitted-receipt"),
+            ReceiptEvidence(40_000, self.payment_date, "space-recipient"),
+        )
+        payment_id = claim.payment.id
+        accountant = BudgetTurn(2, "accountant-button", payment_id=payment_id)
+        submitter = BudgetTurn(1, "my-contribution", payment_id=payment_id, is_resident=False)
+        line = AllocationLine(Purpose.CONTRIBUTION, 40_000, date(2026, 12, 1))
+        ambiguous = self.budget.record_allocation(submitter, (line,))
+        self.assertFalse(ambiguous.payment.candidate[0].complete)
+        with self.assertRaises(ValueError):
+            self.budget.record_allocation(
+                accountant, (AllocationLine(Purpose.CONTRIBUTION, 40_000, line.period, "self"),)
+            )
+
+        bridge = BudgetBridge(self.budget, submitter)
+        proposal = asyncio.run(
+            bridge.execute(
+                Call(
+                    "record_allocation",
+                    {
+                        "lines": [
+                            {
+                                "purpose": "contribution",
+                                "amount": 40_000,
+                                "period": "2026-12-01",
+                                "resident_id": "self",
+                            }
+                        ]
+                    },
+                    "own-contribution",
+                )
+            )
+        )
+        self.assertEqual(Outcome.OK, proposal.outcome)
+        saved = self.store.get(payment_id)
+        self.assertEqual("1", saved.payment.candidate[0].resident_id)
+        self.assertEqual((), saved.payment.factual_lines)
+        updated = self.budget.decide_from_plan_card(
+            accountant, received=True, version=saved.confirmation_version()
+        )
+        self.assertEqual("1", updated.payment.factual_lines[0].resident_id)
+
     def test_contribution_resolves_explicit_resident_username_to_stable_id(self) -> None:
         self.store.observe_telegram_identity(8, "OriginalNick", resident=True)
         claim = self.budget.record_assertion(
