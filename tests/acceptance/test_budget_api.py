@@ -546,6 +546,20 @@ class BudgetApiTest(unittest.TestCase):
                 turn, intermediary_id=2, asset="KZT", reported_amount="50000", period=None
             )
 
+    def test_same_source_cash_replay_does_not_remove_an_unlinked_route(self) -> None:
+        turn = BudgetTurn(1, "cash-and-route", is_resident=True, local_date=self.payment_date)
+        cash = self.budget.record_cash_claim(turn, amount=50_000)
+        route = self.budget.record_intermediary(
+            turn, intermediary_id=2, asset="KZT", reported_amount="50000", period=None
+        )
+        reclassified = self.budget.record_assertion(
+            turn, ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        )
+        self.assertEqual(cash, reclassified)
+        self.assertTrue(reclassified.evidence.cash_handover)
+        self.assertEqual((cash,), self.store.snapshot())
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+
     def test_direct_receipt_does_not_replace_an_intermediary_with_an_onward_receipt(self) -> None:
         turn = BudgetTurn(1, "linked-route-source", is_resident=True)
         route = self.budget.record_intermediary(

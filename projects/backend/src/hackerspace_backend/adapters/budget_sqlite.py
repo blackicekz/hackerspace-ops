@@ -340,15 +340,16 @@ class SqliteBudgetStore:
     ) -> BudgetCase:
         evidence = case.evidence
         source = case.payment.decision.source_ref
+        submitter = case.submitted_by
         with self._connection(write=True) as connection:
-            if not evidence.cash_handover:
-                self._replace_provisional_route(connection, source, case.submitted_by, route_id)
             matched = connection.execute(
                 "SELECT case_id FROM budget_claim_source WHERE source_ref = ?", (source,)
             ).fetchone()
             if matched is not None:
                 existing = self._read(connection, str(matched[0]))
                 self._check_route(connection, route_id, existing.payment.id)
+                if not evidence.cash_handover and not existing.evidence.cash_handover:
+                    self._replace_provisional_route(connection, source, submitter, route_id)
                 return existing
 
             matched = connection.execute(
@@ -411,6 +412,8 @@ class SqliteBudgetStore:
                     "INSERT OR IGNORE INTO budget_receipt_fingerprint VALUES (?, ?)",
                     (fingerprint, case.payment.id),
                 )
+            if not evidence.cash_handover and not case.evidence.cash_handover:
+                self._replace_provisional_route(connection, source, submitter, route_id)
             return case
 
     @staticmethod
