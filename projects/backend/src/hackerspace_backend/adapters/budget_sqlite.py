@@ -10,6 +10,7 @@ from hackerspace_backend.application.budget import (
     AdminNotification,
     AllocationEditSource,
     BudgetCase,
+    ExpenseSourceConflict,
     InabilityReason,
     IntermediaryTransfer,
     ReceiptEvidence,
@@ -573,7 +574,7 @@ class SqliteBudgetStore:
             if existing is not None:
                 stored = self._expense_from_row(existing)
                 if stored != replace(expense, id=stored.id):
-                    raise ValueError("this source already records a different expense")
+                    raise ExpenseSourceConflict("this source already records a different expense")
                 return stored
             connection.execute(
                 "INSERT INTO budget_expense VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

@@ -22,6 +22,10 @@ from hackerspace_backend.domain.budget_refund import Refund, RefundLimit, Refund
 from hackerspace_backend.domain.budget_tariff import TariffVersion
 
 
+class ExpenseSourceConflict(ValueError):
+    """The same source already identifies a different recorded expense."""
+
+
 @dataclass(frozen=True)
 class BudgetRoles:
     accountant_id: int
@@ -585,10 +589,10 @@ class Budget:
         turn: BudgetTurn,
         *,
         paid_on: date,
-        target_month: date,
         amount: int,
         article: str,
         purpose: ExpensePurpose,
+        target_month: date | None = None,
         comment: str = "",
     ) -> Expense:
         if not self.can_record_expense(turn.actor_id):
@@ -600,7 +604,7 @@ class Budget:
                 self._identifiers.new_id(),
                 turn.source_ref,
                 paid_on,
-                target_month,
+                target_month if target_month is not None else paid_on.replace(day=1),
                 amount,
                 article,
                 purpose,
