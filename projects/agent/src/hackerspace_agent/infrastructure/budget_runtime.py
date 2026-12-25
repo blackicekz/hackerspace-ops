@@ -127,4 +127,5 @@ def build_budget(config: BudgetConfig) -> TelegramBudget:
         fundraising=fundraising,
         fundraising_enabled=config.fundraising_enabled,
         administrator_id=config.administrator_id,
+        journal_has_payment=reader.has_factual_payment if reader is not None else None,
     )

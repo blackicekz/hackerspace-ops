@@ -57,6 +57,22 @@ per payment, and reports each result. It uses the recorded amount and date for
 items confirmed as reported. Confirmation affects cash once per receipt.
 Allocation agreement remains a separate operation.
 
+### Receipt progress in Telegram
+
+The accountant's button or successful conversational receipt action reports receipt,
+allocation and journal visibility separately from saved state. A confirmed receipt
+without a complete agreed allocation says what still needs to be done, and does not
+imply the journal contains a factual row. The submitter's private confirmation uses
+those same facts and is sent at most once through the existing notice path. Neither
+reply uses model-generated wording to assert a financial result.
+
+The immediate reply does not wait for Sheets. In `/budget_case PAYMENT_ID`, after
+checking the accountant's access, the bot can verify factual journal markers for
+all agreed rows of a confirmed payment. It reports found, not yet found, or could
+not verify. A failed or unconfigured read does not change the receipt or show the
+payment as published. This verifies the bot's row markers, not manual spreadsheet
+edits. Selecting or rechecking a case does not confirm it or send a new notice.
+
 ## Ordinary expenses
 
 The primary accountant and the configured expense recorder can record a completed

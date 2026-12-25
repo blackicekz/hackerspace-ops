@@ -520,8 +520,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
 
             accountant_model = ScriptedModel(
                 Call("confirm_receipt", {"amount": 60_000, "received_on": "2026-12-02"}, "ok"),
-                Reply("Поступление подтверждено."),
-                Reply("Милый человек, Николай подтвердил 60 000 ₸."),
+                Reply("Деньги получены, разнесены и уже в Google Sheets."),
             )
             accountant = runtime(accountant_model)
             await accountant.accept_notice(private_update(4, "/budget_accept", actor=202))
@@ -533,18 +532,19 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 private_update(6, f"/budget_case {case_id}", actor=202), bot, case_id
             )
             self.assertEqual(case_id, reopened.payment_for_message("telegram:202:106"))
-            await accountant.handle(private_update(7, "Получен", reply_to=106, actor=202), bot)
+            confirmed = private_update(7, "Получен", reply_to=106, actor=202)
+            await accountant.handle(confirmed, bot)
             self.assertEqual(60_000, reopened.get(case_id).payment.cash_amount)
-            self.assertEqual(
-                (201, "Милый человек, Николай подтвердил 60 000 ₸."),
-                bot.send_message.await_args.args,
-            )
-            facts = accountant_model.contexts[-1]["receipt_confirmation_notice"]
-            assert isinstance(facts, dict)
-            self.assertEqual("Получен", facts["accountant_reply"])
-            self.assertNotIn(
-                "Получен", [item.text for item in accountant_model.requests[-1].history]
-            )
+            self.assertEqual(201, bot.send_message.await_args.args[0])
+            for text in (
+                bot.send_message.await_args.args[1],
+                confirmed.message.reply_text.await_args.args[0],
+            ):
+                self.assertIn("Получено: 60 000 ₸", text)
+                self.assertIn("Разнесение: нужно уточнить", text)
+                self.assertIn("без разнесения", text)
+                self.assertNotIn("уже в Google Sheets", text)
+            self.assertEqual(2, len(accountant_model.requests))
 
     async def test_mixed_contribution_fixture_replays_through_transport(self) -> None:
         import json
@@ -885,13 +885,13 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             query.edit_message_text = AsyncMock()
             bot.send_message.return_value.message_id = 401
             await with_allocation.handle_decision_button(decision, bot)
-            bot.send_message.assert_awaited_once_with(
-                201, "Милый человек, Николай подтвердил твой взнос."
-            )
+            bot.send_message.assert_awaited_once()
+            self.assertEqual(201, bot.send_message.await_args.args[0])
+            self.assertIn("Разнесение: согласовано", bot.send_message.await_args.args[1])
             query.edit_message_caption.assert_awaited_once()
-            self.assertIn(
-                "Результат: Факт", query.edit_message_caption.await_args.kwargs["caption"]
-            )
+            caption_progress = query.edit_message_caption.await_args.kwargs["caption"]
+            self.assertIn("Результат: Получено", caption_progress)
+            self.assertIn("Запись в журнале не проверена", caption_progress)
             self.assertEqual(
                 tuple(profile), query.edit_message_caption.await_args.kwargs["caption_entities"]
             )
@@ -974,18 +974,107 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 ]
                 if answer == "yes":
                     self.assertEqual(1, len(submitter_messages))
-                    self.assertEqual(1, len(model.requests))
-                    self.assertEqual("Это за декабрь.", model.requests[0].history[0].text)
-                    facts = model.contexts[0]["receipt_confirmation_notice"]
-                    assert isinstance(facts, dict)
-                    self.assertEqual("да", facts["accountant_reply"])
-                    self.assertEqual(40_000, facts["received_amount_kzt"])
+                    text = submitter_messages[0].args[1]
+                    self.assertIn("Получено: 40 000 ₸", text)
+                    self.assertIn("Разнесение: согласовано", text)
+                    self.assertIn("Запись в журнале не проверена", text)
+                    self.assertEqual([], model.requests)
                 else:
                     self.assertEqual([], submitter_messages)
                     self.assertEqual([], model.requests)
                 self.assertTrue(query.edit_message_text.await_args_list)
                 for edit in query.edit_message_text.await_args_list:
                     self.assertEqual((profile,), edit.kwargs["entities"])
+
+    async def test_legacy_long_card_sends_progress_without_an_overlong_caption(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            roles = BudgetRoles(202, 203, 204)
+            budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
+            claim = budget.record_assertion(
+                BudgetTurn(201, "claim", True),
+                ReceiptEvidence(40_000, date(2026, 12, 2), "space"),
+            )
+            store.bind_message("telegram:202:301", claim.payment.id)
+            runtime = TelegramBudget(
+                budget,
+                store,
+                BudgetLoop(ScriptedModel(), BUDGET_TOOLS),
+                TestReceiptReader(),
+                -100123,
+                roles.accountant_id,
+            )
+            update = MagicMock(spec=Update)
+            query = update.callback_query
+            query.message = MagicMock(spec=Message)
+            query.message.chat_id = 202
+            query.message.message_id = 301
+            query.message.caption = "А" * 970
+            query.from_user.id = 202
+            query.id = "long-card-yes"
+            query.data = f"budget:yes:{claim.confirmation_version()}"
+            query.answer = AsyncMock()
+            query.edit_message_reply_markup = AsyncMock()
+            bot = AsyncMock(spec=Bot)
+            bot.send_message.return_value.message_id = 401
+
+            await runtime.handle_decision_button(update, bot)
+
+            query.edit_message_caption.assert_not_called()
+            query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+            accountant_reply = bot.send_message.await_args_list[0].kwargs
+            self.assertEqual(202, accountant_reply["chat_id"])
+            self.assertIn("Разнесение: нужно уточнить", accountant_reply["text"])
+            self.assertEqual(40_000, store.get(claim.payment.id).payment.cash_amount)
+
+    async def test_explicit_case_lookup_checks_journal_without_changing_receipt(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            roles = BudgetRoles(202, 203, 204)
+            budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
+            paid = date(2026, 12, 2)
+            claim = budget.record_assertion(
+                BudgetTurn(201, "claim", True), ReceiptEvidence(40_000, paid, "space")
+            )
+            payment_id = claim.payment.id
+            accountant = BudgetTurn(202, "allocate", payment_id=payment_id)
+            budget.record_allocation(
+                accountant,
+                (AllocationLine(Purpose.CONTRIBUTION, 40_000, paid.replace(day=1), "201"),),
+            )
+            budget.confirm_receipts(BudgetTurn(202, "confirm"), (payment_id,))
+            saved = store.get(payment_id)
+            checker = MagicMock(side_effect=[False, True, OSError("offline")])
+            model = ScriptedModel()
+            runtime = TelegramBudget(
+                budget,
+                store,
+                BudgetLoop(model, BUDGET_TOOLS),
+                TestReceiptReader(),
+                -100123,
+                202,
+                journal_has_payment=checker,
+            )
+            bot = AsyncMock(spec=Bot)
+            for i, label in enumerate(
+                (
+                    "Строки «Факт» пока не найдены",
+                    "Строки «Факт» найдены",
+                    "Не удалось проверить журнал",
+                )
+            ):
+                lookup = private_update(10 + i, "/budget_case", actor=202)
+                await runtime.select_case(lookup, bot, payment_id)
+                reply = lookup.message.reply_text.await_args.args[0]
+                self.assertIn("Получено: 40 000 ₸", reply)
+                self.assertIn("Разнесение: согласовано", reply)
+                self.assertIn(label, reply)
+                self.assertEqual(saved, store.get(payment_id))
+            forbidden = private_update(15, "/budget_case", actor=201)
+            await runtime.select_case(forbidden, bot, payment_id)
+            self.assertEqual(3, checker.call_count)
+            self.assertEqual([], model.requests)
+            self.assertFalse(store.confirmation_notice_claimed(payment_id))
 
     async def test_contribution_post_waits_for_matching_factual_sheet_rows(self) -> None:
         with TemporaryDirectory() as directory:

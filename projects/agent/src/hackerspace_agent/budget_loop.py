@@ -117,13 +117,6 @@ class BudgetLoop:
         self._tool_names = frozenset(tool.name for tool in tools)
         self._max_steps = max_steps
 
-    async def compose_confirmation(
-        self, request: Request, confirmation: dict[str, Json]
-    ) -> str | None:
-        return await self.compose_short_reply(
-            request, {"receipt_confirmation_notice": confirmation}
-        )
-
     async def compose_short_reply(self, request: Request, context: dict[str, Json]) -> str | None:
         try:
             action = await self._model.next_action(request, context, (), ())
