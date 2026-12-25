@@ -5,7 +5,7 @@ from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import DEFAULT, AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from hackerspace_agent.budget_loop import BudgetLoop, Call, ChatMessage, Json, Reply, Unsupported
@@ -1286,6 +1286,53 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             (own,) = [c for c in store.snapshot() if c.submitted_by == 202]
             self.assertEqual(40_000, own.payment.cash_amount)
             self.assertFalse(store.confirmation_notice_claimed(own.payment.id))
+
+    async def test_partial_batch_notifies_only_committed_payments_then_retries(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            roles = BudgetRoles(202, 203, 204)
+            budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
+            store.accept_provider_notice(202)
+            first, second = [
+                budget.record_assertion(
+                    BudgetTurn(actor, f"claim-{actor}", True),
+                    ReceiptEvidence(40_000, date(2026, 12, 2), "space", f"bank-{actor}"),
+                )
+                for actor in (201, 205)
+            ]
+            ids = [first.payment.id, second.payment.id]
+            payment_ids: list[Json] = list(ids)
+            batch = Call("confirm_receipts", {"payment_ids": payment_ids}, "batch")
+            model = ScriptedModel(batch, batch, Reply("Готово."))
+            runtime = TelegramBudget(
+                budget,
+                store,
+                BudgetLoop(model, BUDGET_TOOLS),
+                TestReceiptReader(),
+                -100123,
+                202,
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            bot.send_message.return_value.message_id = 400
+            with patch.object(
+                store,
+                "update",
+                wraps=store.update,
+                side_effect=[DEFAULT, OSError("synthetic second write failure")],
+            ):
+                await runtime.handle(private_update(5, "Подтверждаю", actor=202), bot)
+            self.assertEqual(
+                [203, 201], [sent.args[0] for sent in bot.send_message.await_args_list]
+            )
+            self.assertTrue(store.confirmation_notice_claimed(ids[0]))
+            self.assertFalse(store.confirmation_notice_claimed(ids[1]))
+            self.assertEqual(second, store.get(ids[1]))
+            await runtime.handle(private_update(5, "Подтверждаю", actor=202), bot)
+            self.assertEqual(
+                [203, 201, 205], [sent.args[0] for sent in bot.send_message.await_args_list]
+            )
+            self.assertEqual([2, 2], [len(store.get(key).payment.decisions) for key in ids])
 
     async def test_accountant_allocation_queues_thanks_once_after_receipt_confirmation(
         self,

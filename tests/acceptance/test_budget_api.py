@@ -2,10 +2,12 @@ import asyncio
 import json
 import sqlite3
 import unittest
+from collections.abc import Callable
 from contextlib import closing
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from uuid import uuid4
 
 from hackerspace_agent.budget_loop import BudgetLoop, Call, Json, Outcome, Reply, Request
@@ -14,6 +16,7 @@ from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import (
     AdminNotification,
     Budget,
+    BudgetCase,
     BudgetRoles,
     BudgetTurn,
     ExpenseSourceConflict,
@@ -704,6 +707,93 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual((final,), self.store.snapshot())
         self.assertEqual(25_000, final.payment.cash_amount)
         self.assertEqual({month: 25_000}, self.budget.contribution_history(resident))
+
+    def test_record_claim_replay_cannot_attach_a_new_route_to_an_existing_payment(self) -> None:
+        route = self.budget.record_intermediary(
+            BudgetTurn(1, "intermediary-source", True),
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="25000",
+            period=self.payment_date.replace(day=1),
+        )
+        turn = BudgetTurn(8, "original-bank-receipt", True)
+        evidence = ReceiptEvidence(25_000, self.payment_date, "space-recipient", "original-bank")
+        existing = self.budget.record_assertion(turn, evidence)
+        args: dict[str, Json] = {
+            "amount": 25_000,
+            "paid_on": self.payment_date.isoformat(),
+            "recipient": "space-recipient",
+            "transaction_ref": "original-bank",
+            "route_id": route.id,
+        }
+        call = Call("record_claim", args, "attach-route")
+        for source in (turn.source_ref, "forwarded-bank-receipt"):
+            checked = asyncio.run(
+                BudgetBridge(self.budget, BudgetTurn(8, source, True)).execute(call)
+            )
+            self.assertEqual(Outcome.CLARIFY, checked.outcome)
+            self.assertIn("manual reconciliation with the route", str(checked.data["detail"]))
+            self.assertEqual((existing,), self.store.snapshot())
+            self.assertEqual(route, self.store.get_intermediary(route.id))
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertIsNone(
+                connection.execute(
+                    "SELECT case_id FROM budget_intermediary WHERE id = ?", (route.id,)
+                ).fetchone()[0]
+            )
+
+    def test_batch_receipt_tool_retry_preserves_committed_decisions_after_partial_io_failure(
+        self,
+    ) -> None:
+        cases = [
+            self.budget.record_assertion(
+                BudgetTurn(1, f"batch-claim-{n}", True),
+                ReceiptEvidence(1000 * n, self.payment_date, "space-recipient", f"bank-{n}"),
+            )
+            for n in (1, 2, 3)
+        ]
+        ids = [case.payment.id for case in cases]
+        payment_ids: list[Json] = list(ids)
+        call = Call("confirm_receipts", {"payment_ids": payment_ids}, "batch")
+        store_update = self.store.update
+
+        def fail_on_second(
+            payment_id: str, change: Callable[[BudgetCase], BudgetCase]
+        ) -> BudgetCase:
+            if payment_id == ids[1]:
+                raise OSError("synthetic second payment failure")
+            return store_update(payment_id, change)
+
+        turn = BudgetTurn(2, "batch-source")
+        bridge = BudgetBridge(self.budget, turn)
+        with patch.object(self.store, "update", side_effect=fail_on_second):
+            first_attempt = asyncio.run(bridge.execute(call))
+        self.assertEqual(Outcome.FAILED, first_attempt.outcome)
+        self.assertEqual({}, first_attempt.data)
+        first_paid = self.store.get(ids[0])
+        self.assertEqual(1000, first_paid.payment.cash_amount)
+        self.assertEqual(cases[1:], [self.store.get(key) for key in ids[1:]])
+
+        repeated = asyncio.run(bridge.execute(call))
+        self.assertEqual(Outcome.OK, repeated.outcome)
+        results = repeated.data["results"]
+        assert isinstance(results, list)
+        self.assertEqual(
+            ["confirmed"] * 3, [row["status"] for row in results if isinstance(row, dict)]
+        )
+        new_turn = asyncio.run(
+            BudgetBridge(self.budget, BudgetTurn(2, "batch-retry")).execute(call)
+        )
+        others = new_turn.data["results"]
+        assert isinstance(others, list)
+        self.assertEqual(
+            ["already_confirmed"] * 3, [row["status"] for row in others if isinstance(row, dict)]
+        )
+        self.assertEqual(first_paid, self.store.get(ids[0]))
+        self.assertEqual([2, 2, 2], [len(self.store.get(key).payment.decisions) for key in ids])
+        self.assertEqual(
+            [1000, 2000, 3000], [self.store.get(key).payment.cash_amount for key in ids]
+        )
 
     def test_matching_known_receipt_keeps_previously_confirmed_amount(self) -> None:
         original = ReceiptEvidence(
