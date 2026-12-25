@@ -21,7 +21,7 @@ from hackerspace_agent.budget_loop import (
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS, BudgetBridge
 from hackerspace_agent.infrastructure.budget_group import GroupBudgetBridge
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
-from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn
+from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn, InabilityReason
 from hackerspace_backend.application.budget_journal import (
     JournalSnapshot,
     JournalTransaction,
@@ -155,7 +155,13 @@ class BudgetStatisticsTranscriptTest(unittest.IsolatedAsyncioTestCase):
             call = Call("read_balance", {}, "balance")
             guest = GroupBudgetBridge(budget, BudgetTurn(201, "guest"), "https://t.me/test")
             self.assertEqual(Outcome.FORBIDDEN, (await guest.execute(call)).outcome)
+            self.assertEqual(Outcome.FORBIDDEN, (await guest.execute(call)).outcome)
             self.assertEqual([], tape)
+            (notice,) = store.notifications()
+            self.assertEqual(
+                ("guest", _ROLES.administrator_id, InabilityReason.FORBIDDEN),
+                (notice.source_ref, notice.destination, notice.reason),
+            )
             member = GroupBudgetBridge(budget, BudgetTurn(201, "member", True), "https://t.me/test")
             self.assertEqual(Outcome.FAILED, (await member.execute(call)).outcome)
             self.assertEqual(["read"], tape)

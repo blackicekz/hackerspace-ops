@@ -1,9 +1,10 @@
 # Budget agent tool contracts
 
 The transport binds the actor, source and any existing case. The model must not supply
-an actor or invent a payment ID. `private` means the private budget loop (also used by
-the local CLI); `group` means the read-only resident-chat loop; `both` means both.
-`analytics` means private and group Telegram loops when
+an actor or invent a payment ID. `private` means the private Telegram budget loop and
+local CLI; `group` means the read-only resident-chat loop; `both` means private, CLI
+and group. `telegram-both` means private and group Telegram loops only: the CLI has
+no live Telegram member-count reader. `analytics` means both Telegram loops when
 `HACKERSPACE_BUDGET_ANALYTICS_ENABLED=1`, not the CLI. Presence in a tool list is not an
 authorization grant. Journal access requires a resident, primary accountant or bot
 administrator; the additional expense role does not grant that access on its own.
@@ -13,17 +14,19 @@ months are ISO first-of-month dates. `case view` includes the case ID, receipt s
 claimed/confirmed totals, payer, method, allocation state, allocation lines and factual
 contribution positions. Invalid, missing or conflicting facts produce `clarify`; an
 operation-specific permission failure produces `forbidden`; unavailable I/O normally
-produces `failed` (see report exception below). None constitutes a successful write.
-These tools operate on the budget or read journal data; they do not expose direct journal
+produces `failed` (see report exception below). None constitutes a successful financial
+write. Read-only tools do not update financial records. A refusal can still persist an
+administrator notice, deduplicated by the trusted source, as described in the
+[backend API](BACKEND-API.md#actor-and-case). These tools operate on the budget or read journal data; they do not expose direct journal
 edits, group publication, fundraising or event publication to the model.
 
 | Tool | Exposure | Kind | Arguments | Result and effects | Repeat |
 |---|---|---|---|---|---|
 | `show_resources` | both | read | None. | Static Black Ice directory. | Repeatable, no write. |
-| `read_resident_count` | both | read | None. | With journal access, returns the verified chat member count minus this bot, and the source label. Fails if the count cannot be read. | Reads current data, no write. |
+| `read_resident_count` | telegram-both | read | None. | With journal access, returns the verified Telegram chat member count minus this bot, and the source label. Fails if the count cannot be read. Not registered in the offline CLI. | Reads current data without a financial write. |
 | `read_monthly_contributions` | both | read | `month` (YYYY-MM), optional `include_names`. | With journal access, returns distinct journal names with positive net counted contributions, count, and whether names are available. Names are returned only if requested and available. | Reads the same journal snapshot policy as `read_journal`; no write. |
 | `read_journal` | both | read | Optional `count` (1–200), `last_30_days`, or `month` (YYYY-MM; actual date). `last_30_days` cannot be combined with the other filters. | With journal access, returns balance, recent transaction rows and a matching count when available. Default latest 20; month or 30-day filters may limit results. | Repeatable; the read may use the journal cache. |
-| `read_balance` | group | read | None. | With journal access, returns only `balance_kzt`. Unavailable journal reads fail. | Repeatable read, no write. |
+| `read_balance` | group | read | None. | With journal access, returns only `balance_kzt`. Unavailable journal reads fail. An unauthorized request returns `forbidden` before journal I/O and records an administrator notice. | Repeatable read with no financial write; an access-denial notice is stored once per source. |
 | `report_journal` | analytics | read | `start`, exclusive `end`, `axis`; optional `status`, `purpose`, `purposes`, `group`, `residents`, `top`, `chart_measure`. See [journal reports](BACKEND-API.md#journal-reports) for combinations and limits. | With journal access, returns backend totals, grouped totals, counts and chart status. The chart is attached by Telegram, not returned to the model. Busy/unavailable analytics produce `clarify` so another query can be tried. | No financial write. After a completed report, use it rather than recomputing in the same turn; oversized charts permit a narrower retry. |
 | `record_claim` | private | write | Without an attachment: `amount`, `paid_on`, `recipient`, optional `transaction_ref`, `payer_label`, `currency` (KZT only). With an attachment the supplied receipt facts take precedence. `route_id` optionally binds the actual onward transfer. | Returns a case view for a provisional receipt, not cash. Wrong or unknown destination needs clarification. Only the intermediary or primary accountant can link that onward receipt to the route. | After normal input checks, the same bound source returns the previously stored case without replacing or comparing its evidence. A different source matched by bank reference or attachment fingerprint requires compatible evidence and an eligible submitter or beneficiary; conflicts require review. |
 | `record_cash_claim` | private | write | `amount`, optional `paid_on` (defaults to the local message date). Text statement, not an attachment. | Resident reports actual cash handover; returns a case view for a provisional claim without changing cash. | Same source reuses the existing claim; separate handover statements need their own sources. |

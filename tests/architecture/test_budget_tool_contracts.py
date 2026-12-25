@@ -4,6 +4,7 @@ from pathlib import Path
 
 from hackerspace_agent.infrastructure.budget_analytics import REPORT_TOOL
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
+from hackerspace_agent.infrastructure.budget_cli import CLI_TOOLS
 from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS
 
 _CONTRACT = Path(__file__).resolve().parents[2] / "specs/features/space-budget/AGENT-TOOLS.md"
@@ -21,25 +22,22 @@ class BudgetToolContractTest(unittest.TestCase):
             self.assertNotIn(name, rows, "duplicate tool contract")
             rows[name] = columns[1:]
 
-        private = {tool.name for tool in BUDGET_TOOLS}
-        group = {tool.name for tool in GROUP_TOOLS}
-        self.assertEqual(len(BUDGET_TOOLS), len(private))
-        self.assertEqual(len(GROUP_TOOLS), len(group))
-        self.assertNotIn(REPORT_TOOL.name, private | group)
-        self.assertEqual(set(rows), private | group | {REPORT_TOOL.name})
-        for tool in (*BUDGET_TOOLS, *GROUP_TOOLS, REPORT_TOOL):
+        runtimes = (
+            (BUDGET_TOOLS, {"private", "both", "telegram-both"}),
+            (GROUP_TOOLS, {"group", "both", "telegram-both"}),
+            (CLI_TOOLS, {"private", "both"}),
+            ((REPORT_TOOL,), {"analytics"}),
+        )
+        expected_names: set[str] = set()
+        for tools, scopes in runtimes:
+            names = {tool.name for tool in tools}
+            self.assertEqual(len(tools), len(names))
+            self.assertEqual(names, {name for name, fields in rows.items() if fields[0] in scopes})
+            expected_names |= names
+        self.assertEqual(expected_names, set(rows))
+        for tool in (*BUDGET_TOOLS, *GROUP_TOOLS, *CLI_TOOLS, REPORT_TOOL):
             with self.subTest(tool=tool.name):
                 scope, kind, arguments, result, repeat = rows[tool.name]
-                expected = (
-                    "analytics"
-                    if tool == REPORT_TOOL
-                    else "both"
-                    if tool.name in private & group
-                    else "group"
-                    if tool.name in group
-                    else "private"
-                )
-                self.assertEqual(expected, scope)
                 self.assertIn(kind, {"read", "bind", "write"})
                 if scope != "private":
                     self.assertEqual("read", kind)
