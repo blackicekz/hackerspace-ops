@@ -38,6 +38,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON }}
+          EXPENSE_RECORDER_ID: ${{ secrets.EXPENSE_RECORDER_ID }}
           EVENT_MAIN_ADMIN_ID: ${{ vars.EVENT_MAIN_ADMIN_ID }}
           EVENT_DND_ADMIN_ID: ${{ vars.EVENT_DND_ADMIN_ID }}
           EVENT_MAIN_CHANNEL_ID: ${{ vars.EVENT_MAIN_CHANNEL_ID }}
@@ -87,6 +88,11 @@ jobs:
               "HACKERSPACE_GOOGLE_SERVICE_ACCOUNT_FILE": account_path,
               "HACKERSPACE_EVENT_PUBLICATION_ENABLED": enabled,
           }
+          expense_recorder = os.environ.get("EXPENSE_RECORDER_ID", "")
+          if expense_recorder:
+              if not re.fullmatch(r"[1-9][0-9]*", expense_recorder):
+                  raise SystemExit("Set a valid EXPENSE_RECORDER_ID Actions secret.")
+              overrides["HACKERSPACE_EXPENSE_RECORDER_ID"] = expense_recorder
           compose = "compose.yaml:compose.budget.yaml:compose.sheets.yaml"
           if enabled == "1":
               for key in ("MAIN_ADMIN_ID", "DND_ADMIN_ID", "MAIN_CHANNEL_ID", "DND_CHANNEL_ID", "CALENDAR_ID"):
