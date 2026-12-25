@@ -10,6 +10,7 @@ from hackerspace_backend.application.budget import (
     AdminNotification,
     AllocationEditSource,
     BudgetCase,
+    DirectSpaceReceipt,
     ExpenseSourceConflict,
     InabilityReason,
     IntermediaryTransfer,
@@ -267,6 +268,14 @@ class SqliteBudgetStore:
 
     def record_intermediary(self, transfer: IntermediaryTransfer) -> IntermediaryTransfer:
         with self._connection(write=True) as connection:
+            direct_receipt = connection.execute(
+                "SELECT 1 FROM budget_claim_source AS source "
+                "JOIN budget_case AS receipt ON receipt.id = source.case_id "
+                "WHERE source.source_ref = ? AND receipt.cash_handover = 0",
+                (transfer.source_ref,),
+            ).fetchone()
+            if direct_receipt is not None:
+                raise DirectSpaceReceipt("this source already identifies a direct space receipt")
             connection.execute(
                 "INSERT INTO budget_intermediary VALUES (?, ?, ?, ?, ?, ?, ?, NULL) "
                 "ON CONFLICT (source_ref) DO NOTHING",

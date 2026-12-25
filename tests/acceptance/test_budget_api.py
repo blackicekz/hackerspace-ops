@@ -500,6 +500,30 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual(2, accepted.intermediary_id)
         self.assertEqual((), self.store.snapshot())
 
+    def test_saved_direct_receipt_blocks_intermediary_without_attachment_facts(self) -> None:
+        turn = BudgetTurn(1, "recorded-direct-source", is_resident=True)
+        claim = self.budget.record_assertion(
+            turn, ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        )
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                turn, intermediary_id=2, asset="KZT", reported_amount="50000", period=None
+            )
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                turn,
+                intermediary_id=2,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+                receipt_recipient_ref="intermediary-account",
+            )
+        self.assertEqual((claim,), self.store.snapshot())
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+            )
+
     def test_receipt_for_configured_recipient_cannot_create_intermediary_route(self) -> None:
         async def replay() -> None:
             turn = BudgetTurn(1, "direct-receipt", True)
