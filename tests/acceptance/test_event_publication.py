@@ -63,7 +63,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
             "организатор митапа",
         )
         self.prepare = PrepareEvent(self.store)
-        draft = self.prepare.start("event-1", setup["resident_id"])
+        draft = self.prepare.start("event-1", setup["resident_id"], verified_resident=True)
         self.draft = self.prepare.set_preview(
             draft.proposal_id,
             draft.author_id,
@@ -86,7 +86,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
     async def test_competing_approvals_share_a_single_reservation(self) -> None:
         preview = self.reviewed.preview
         assert preview is not None
-        self.prepare.start("event-2", "704")
+        self.prepare.start("event-2", "704", verified_resident=True)
         self.prepare.set_preview("event-2", "704", 0, preview)
         self.prepare.approve_preview("event-2", "704", 1)
         entered = asyncio.Event()
@@ -566,7 +566,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
             await apply.execute("event-1", "move-1", "703")
 
         async def contestant(event_id: str, place: EventPreview) -> bool:
-            self.prepare.start(event_id, "701")
+            self.prepare.start(event_id, "701", verified_resident=True)
             self.prepare.set_preview(event_id, "701", 0, place)
             self.prepare.approve_preview(event_id, "701", 1)
             return (await self.publish.execute(event_id, "702", 1, publish_at=planned)).venue_busy
@@ -620,7 +620,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
             ("old", preview, True),
             ("new", replacement, False),
         ):
-            self.prepare.start(case_id, "701")
+            self.prepare.start(case_id, "701", verified_resident=True)
             self.prepare.set_preview(case_id, "701", 0, candidate)
             self.prepare.approve_preview(case_id, "701", 1)
             outcome = await self.publish.execute(case_id, "702", 1, publish_at=publication_time)
@@ -864,7 +864,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
         preview = self.reviewed.preview
         assert preview is not None
         series = replace(preview.event, weekly_count=3)
-        self.prepare.start("series", "701")
+        self.prepare.start("series", "701", verified_resident=True)
         self.prepare.set_preview(
             "series", "701", 0, replace(preview, event=series, caption=caption or preview.caption)
         )
@@ -881,14 +881,14 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
         meeting_two = event.meetings("series")[1][1]
         self.calendar.create.return_value = "busy-2"
         self.announcements.send.return_value = "post-1"
-        self.prepare.start("busy", "701")
+        self.prepare.start("busy", "701", verified_resident=True)
         self.prepare.set_preview("busy", "701", 0, replace(preview, event=meeting_two))
         self.prepare.approve_preview("busy", "701", 1)
         await self.publish.execute("busy", "702", 1)
         self.calendar.create.reset_mock()
         self.announcements.send.reset_mock()
 
-        self.prepare.start("series", "701")
+        self.prepare.start("series", "701", verified_resident=True)
         self.prepare.set_preview("series", "701", 0, replace(preview, event=event))
         self.prepare.approve_preview("series", "701", 1)
         blocked = await self.publish.execute("series", "702", 1)
@@ -896,7 +896,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
         self.calendar.create.assert_not_awaited()
         self.announcements.send.assert_not_awaited()
 
-        self.prepare.start("first-only", "701")
+        self.prepare.start("first-only", "701", verified_resident=True)
         self.prepare.set_preview("first-only", "701", 0, preview)
         self.prepare.approve_preview("first-only", "701", 1)
         available = await self.publish.execute("first-only", "702", 1)
@@ -908,7 +908,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
         preview = self.reviewed.preview
         assert preview is not None
         event = replace(preview.event, weekly_count=3)
-        self.prepare.start("series", "701")
+        self.prepare.start("series", "701", verified_resident=True)
         self.prepare.set_preview("series", "701", 0, replace(preview, event=event))
         self.prepare.approve_preview("series", "701", 1)
         self.calendar.create.side_effect = ["one", None, "three"]
@@ -943,7 +943,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
         preview = self.reviewed.preview
         assert preview is not None
         event = replace(preview.event, weekly_count=3)
-        self.prepare.start("series", "701")
+        self.prepare.start("series", "701", verified_resident=True)
         self.prepare.set_preview("series", "701", 0, replace(preview, event=event))
         self.prepare.approve_preview("series", "701", 1)
         planned = datetime.fromisoformat("2026-12-17T16:00:00+05:00")
@@ -963,7 +963,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
         second = event.meetings("series")[1][1]
         self.calendar.create.side_effect = None
         self.calendar.create.return_value = "competitor"
-        self.prepare.start("later", "701")
+        self.prepare.start("later", "701", verified_resident=True)
         self.prepare.set_preview("later", "701", 0, replace(preview, event=second))
         self.prepare.approve_preview("later", "701", 1)
         outcome = await self.publish.execute(
@@ -1344,7 +1344,7 @@ class EventPublicationTest(unittest.IsolatedAsyncioTestCase):
             ("offsite-last", "Университет", "off-site"),
             ("room", "Холл с телевизором", "hall"),
         ):
-            draft = self.prepare.start(proposal_id, "701")
+            draft = self.prepare.start(proposal_id, "701", verified_resident=True)
             event = replace(preview.event, venue=label, venue_code=code)
             draft = self.prepare.set_preview(
                 proposal_id, "701", draft.revision, replace(preview, event=event)
