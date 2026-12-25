@@ -524,6 +524,27 @@ class BudgetApiTest(unittest.TestCase):
                 [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
             )
 
+    def test_saved_direct_receipt_fingerprint_blocks_a_new_intermediary_source(self) -> None:
+        saved = self.budget.record_assertion(
+            BudgetTurn(1, "first-file", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+            fingerprint="trusted-synthetic-fingerprint",
+        )
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                BudgetTurn(1, "forwarded-file", True),
+                intermediary_id=2,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+                receipt_fingerprint="trusted-synthetic-fingerprint",
+            )
+        self.assertEqual((saved,), self.store.snapshot())
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+            )
+
     def test_direct_receipt_replaces_earlier_unlinked_route_for_the_same_source(self) -> None:
         turn = BudgetTurn(1, "reclassified-source", is_resident=True)
         provisional = self.budget.record_intermediary(

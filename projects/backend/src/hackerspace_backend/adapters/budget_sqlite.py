@@ -266,16 +266,18 @@ class SqliteBudgetStore:
         finally:
             connection.close()
 
-    def record_intermediary(self, transfer: IntermediaryTransfer) -> IntermediaryTransfer:
+    def record_intermediary(
+        self, transfer: IntermediaryTransfer, *, receipt_fingerprint: str | None = None
+    ) -> IntermediaryTransfer:
         with self._connection(write=True) as connection:
             direct_receipt = connection.execute(
-                "SELECT 1 FROM budget_claim_source AS source "
-                "JOIN budget_case AS receipt ON receipt.id = source.case_id "
-                "WHERE source.source_ref = ? AND receipt.cash_handover = 0",
-                (transfer.source_ref,),
+                "SELECT 1 FROM budget_case WHERE cash_handover = 0 AND id IN ("
+                "SELECT case_id FROM budget_claim_source WHERE source_ref = ? "
+                "UNION SELECT case_id FROM budget_receipt_fingerprint WHERE fingerprint = ?)",
+                (transfer.source_ref, receipt_fingerprint),
             ).fetchone()
             if direct_receipt is not None:
-                raise DirectSpaceReceipt("this source already identifies a direct space receipt")
+                raise DirectSpaceReceipt("the source or attachment identifies a direct receipt")
             connection.execute(
                 "INSERT INTO budget_intermediary VALUES (?, ?, ?, ?, ?, ?, ?, NULL) "
                 "ON CONFLICT (source_ref) DO NOTHING",

@@ -127,7 +127,9 @@ class BudgetRepository(Protocol):
 
     def contribution_history(self, resident_id: str) -> dict[date, int]: ...
 
-    def record_intermediary(self, transfer: IntermediaryTransfer) -> IntermediaryTransfer: ...
+    def record_intermediary(
+        self, transfer: IntermediaryTransfer, *, receipt_fingerprint: str | None = None
+    ) -> IntermediaryTransfer: ...
 
     def get_intermediary(self, transfer_id: str) -> IntermediaryTransfer: ...
 
@@ -229,6 +231,7 @@ class Budget:
         reported_amount: str,
         period: date | None,
         receipt_recipient_ref: str | None = None,
+        receipt_fingerprint: str | None = None,
     ) -> IntermediaryTransfer:
         if not turn.is_resident:
             self._forbid(turn)
@@ -251,7 +254,8 @@ class Budget:
                 asset,
                 reported_amount,
                 period,
-            )
+            ),
+            receipt_fingerprint=receipt_fingerprint,
         )
 
     def record_cash_claim(

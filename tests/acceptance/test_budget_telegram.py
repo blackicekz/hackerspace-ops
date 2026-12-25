@@ -9,7 +9,15 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-from hackerspace_agent.budget_loop import BudgetLoop, Call, ChatMessage, Json, Reply, Unsupported
+from hackerspace_agent.budget_loop import (
+    BudgetLoop,
+    Call,
+    ChatMessage,
+    Json,
+    Outcome,
+    Reply,
+    Unsupported,
+)
 from hackerspace_agent.infrastructure.bootstrap import build_application
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS
@@ -151,6 +159,63 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(case.payment.id, store.payment_for_message("telegram:201:2"))
             with self.assertRaises(KeyError):
                 store.get_intermediary(provisional.id)
+            with closing(sqlite3.connect(path)) as connection:
+                self.assertEqual(
+                    [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+                )
+
+    async def test_reuploaded_direct_receipt_without_ocr_still_cannot_be_routed(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            store = SqliteBudgetStore(path)
+            store.accept_provider_notice(201)
+            budget = Budget(
+                store, TestIds(), store, BudgetRoles(202, 203, 204), frozenset({"space"})
+            )
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [
+                {"amount": "50000", "currency": "KZT", "date": "2026-12-02", "recipient": "space"},
+                {"status": "unavailable"},
+            ]
+            model = ScriptedModel(
+                Call("record_claim", {}, "direct"),
+                Reply("Поступление заявлено."),
+                Call(
+                    "record_intermediary_transfer",
+                    {
+                        "intermediary_id": 202,
+                        "asset": "KZT",
+                        "reported_amount": "50000",
+                    },
+                    "wrong-route",
+                ),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = TelegramBudget(
+                budget, store, BudgetLoop(model, BUDGET_TOOLS), reader, -100123, 202
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            image = BytesIO()
+            Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+            receipt_bytes = image.getvalue()
+            bot.get_file.return_value.download_as_bytearray.return_value = bytearray(receipt_bytes)
+            bot.send_photo.return_value.message_id = 301
+            for message_id in (2, 3):
+                update = private_update(message_id, "")
+                update.message.photo = (MagicMock(file_id=f"receipt-{message_id}"),)
+                await runtime.handle(update, bot)
+            self.assertEqual(
+                [(receipt_bytes, "image/jpeg")] * 2,
+                [call.args for call in reader.extract.await_args_list],
+            )
+            self.assertEqual("unknown", model.contexts[2]["receipt_destination"])
+            result = model.received_exchanges[3][-1].result
+            self.assertEqual(Outcome.CLARIFY, result.outcome)
+            self.assertEqual("direct_space_receipt", result.data["reason"])
+            (case,) = store.snapshot()
+            self.assertEqual(50_000, case.payment.plan_amount)
+            self.assertIsNone(store.payment_for_message("telegram:201:3"))
             with closing(sqlite3.connect(path)) as connection:
                 self.assertEqual(
                     [], connection.execute("SELECT id FROM budget_intermediary").fetchall()

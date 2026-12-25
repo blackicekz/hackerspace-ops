@@ -500,6 +500,7 @@ class BudgetBridge:
                         receipt_recipient_ref=(
                             _attachment_recipient(self._attachment) if self._attachment else None
                         ),
+                        receipt_fingerprint=self._attachment_fingerprint,
                     )
                     return ToolResult(
                         Outcome.OK,
