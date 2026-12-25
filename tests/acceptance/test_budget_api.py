@@ -428,6 +428,25 @@ class BudgetApiTest(unittest.TestCase):
         another = self.budget.record_assertion(BudgetTurn(1, "another", True), same_amount)
         self.assertNotEqual(initial.payment.id, another.payment.id)
 
+    def test_record_claim_tool_replay_can_return_an_existing_cash_case(self) -> None:
+        turn = BudgetTurn(
+            1, "cash-replayed-as-receipt", is_resident=True, local_date=self.payment_date
+        )
+        cash = self.budget.record_cash_claim(turn, amount=40_000)
+        attachment: dict[str, Json] = {
+            "amount": "50000",
+            "date": self.payment_date.isoformat(),
+            "currency": "KZT",
+            "recipient": "space-recipient",
+        }
+        route = BudgetBridge(self.budget, turn, attachment)
+        result = asyncio.run(route.execute(Call("record_claim", {}, "bank-replay")))
+        self.assertEqual(Outcome.OK, result.outcome)
+        self.assertEqual("cash", result.data["method"])
+        self.assertEqual(cash.payment.id, result.data["case_id"])
+        self.assertEqual(40_000, result.data["claimed_amount"])
+        self.assertEqual((cash,), self.store.snapshot())
+
     def test_receipt_tool_replays_source_but_reconciles_evidence_from_a_new_source(self) -> None:
         for actor, operation in (
             (1, self.budget.record_assertion),

@@ -1077,6 +1077,61 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([], model.requests)
             self.assertFalse(store.confirmation_notice_claimed(payment_id))
 
+    async def test_select_payment_binding_survives_restart_and_a_telegram_reply(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            roles = BudgetRoles(202, 203, 204)
+            store = SqliteBudgetStore(path)
+            store.accept_provider_notice(202)
+            budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
+            date_paid = date(2026, 12, 2)
+            selected = budget.record_assertion(
+                BudgetTurn(201, "receipt-one", True), ReceiptEvidence(30_000, date_paid, "space")
+            )
+            other = budget.record_assertion(
+                BudgetTurn(205, "receipt-two", True), ReceiptEvidence(40_000, date_paid, "space")
+            )
+            payment_id = selected.payment.id
+            selection = ScriptedModel(
+                Call("select_payment", {"payment_id": payment_id}, "select"),
+                Reply("Выбран указанный платёж."),
+            )
+            runtime = TelegramBudget(
+                budget,
+                store,
+                BudgetLoop(selection, BUDGET_TOOLS),
+                TestReceiptReader(),
+                -100123,
+                202,
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            await runtime.handle(private_update(5, f"Выбери платёж {payment_id}", actor=202), bot)
+            self.assertEqual((selected, other), store.snapshot())
+
+            reopened = SqliteBudgetStore(path)
+            for source in ("telegram:202:5", "telegram:202:105"):
+                self.assertEqual(payment_id, reopened.payment_for_message(source))
+            confirmation = ScriptedModel(
+                Call("confirm_receipt", {"amount": 30_000, "received_on": "2026-12-02"}, "confirm"),
+                Reply("Получено."),
+            )
+            restarted = TelegramBudget(
+                Budget(reopened, TestIds(), reopened, roles, frozenset({"space"})),
+                reopened,
+                BudgetLoop(confirmation, BUDGET_TOOLS),
+                TestReceiptReader(),
+                -100123,
+                202,
+            )
+            bot.send_message.return_value.message_id = 401
+            await restarted.handle(private_update(6, "Получено", reply_to=105, actor=202), bot)
+            view = confirmation.contexts[0]["payment"]
+            assert isinstance(view, dict)
+            self.assertEqual(payment_id, view["case_id"])
+            self.assertEqual(30_000, reopened.get(payment_id).payment.cash_amount)
+            self.assertEqual(other, reopened.get(other.payment.id))
+
     async def test_cash_claim_card_versions_and_confirmation_notice_are_deduplicated(self) -> None:
         with TemporaryDirectory() as directory:
             store = SqliteBudgetStore(Path(directory) / "budget.sqlite")

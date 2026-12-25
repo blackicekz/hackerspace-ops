@@ -93,12 +93,12 @@ arguments, outcomes, effects and repeat behavior. The following summarizes the b
 |---|---|
 | `show_resources` | Returns the static Black Ice directory. |
 | `read_journal` | Reads the Google Sheets balance and recent rows for residents, the accountant or the admin. |
-| `record_claim` | Records a provisional receipt, using attached facts when present. Can link the onward transfer from an intermediary. |
+| `record_claim` | Records a new provisional bank receipt, using attached facts when present, or returns the prior case for the same source (which may be a cash claim). Can link the onward transfer from an intermediary. |
 | `record_cash_claim` | Records actual cash handed to the accountant as a resident's claim. |
 | `record_intermediary_transfer` | Issues a route reference without recording funds received by Black Ice. |
 | `record_allocation` | Proposes a split or records the accountant's agreement. For an explicitly self-directed contribution from the payment submitter, pass `resident_id: "self"`. The backend binds this to the authenticated submitter even when membership lookup is unavailable. This does not verify membership, grant any other capability, or bypass accountant confirmation. Do not use `self` when the beneficiary is unclear or on another person's payment. |
 | `record_known_receipt` | Records the accountant's report of a received transfer. A repeated attachment can resolve the existing claim. |
-| `select_payment` | Allows the accountant to bind an explicit payment ID to the current turn without changing payment status. |
+| `select_payment` | Allows the accountant to select an explicit payment ID without changing payment status. Telegram can restore the selection when the accountant replies to a bound message. |
 | `confirm_receipt` | Records the accountant's confirmation for the bound payment. |
 | `list_pending_receipts` | Lists pending cases for the accountant. |
 | `confirm_receipts` | Records receipt for the selected pending cases, leaving agreement on allocation as a separate operation. |
