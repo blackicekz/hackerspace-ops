@@ -86,6 +86,9 @@ the original record; different details for that source are rejected without chan
 
 ## Model tool inventory
 
+[Agent tool contracts](AGENT-TOOLS.md) are the complete inventory of runtime exposure,
+arguments, outcomes, effects and repeat behavior. The following summarizes the budget workflows.
+
 | Tool | Runtime boundary and effect |
 |---|---|
 | `show_resources` | Returns the static Black Ice directory. |

@@ -76,6 +76,8 @@ class GroupBudgetBridge:
         if call.name == "read_balance":
             try:
                 snapshot = self._budget.recent_transactions(self._turn, count=1)
+            except PermissionError:
+                return ToolResult(Outcome.FORBIDDEN, {})
             except (OSError, ValueError) as error:
                 trace("backend.group_balance_error", level=logging.ERROR, error=error)
                 return ToolResult(Outcome.FAILED, {})

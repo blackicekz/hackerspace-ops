@@ -602,7 +602,7 @@ class BudgetBridge:
                         {
                             "status": "Факт",
                             "rows": len(collection.entries),
-                            "turnover_kzt": sum(line.amount for line in collection.entries),
+                            "turnover_kzt": collection.turnover,
                             "cash_location": location,
                         },
                     )

@@ -81,6 +81,7 @@ class BudgetApiTest(unittest.TestCase):
             dnd_collections=reopened.dnd_snapshot(),
         )
         self.assertEqual((), reopened.snapshot())
+        self.assertEqual(12000, reopened.dnd_snapshot()[0].turnover)
         self.assertEqual(0, report.net_cash_movement)
         (row,) = report.factual_rows
         self.assertEqual(

@@ -135,6 +135,31 @@ class BudgetStatisticsTranscriptTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_group_balance_distinguishes_denial_from_a_read_failure(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            tape: list[str] = []
+
+            def read() -> JournalSnapshot:
+                tape.append("read")
+                raise OSError("journal unavailable")
+
+            budget = Budget(
+                store,
+                Identifiers(),
+                store,
+                _ROLES,
+                frozenset({"space"}),
+                journal=JournalView(read, store.journal_revision),
+            )
+            call = Call("read_balance", {}, "balance")
+            guest = GroupBudgetBridge(budget, BudgetTurn(201, "guest"), "https://t.me/test")
+            self.assertEqual(Outcome.FORBIDDEN, (await guest.execute(call)).outcome)
+            self.assertEqual([], tape)
+            member = GroupBudgetBridge(budget, BudgetTurn(201, "member", True), "https://t.me/test")
+            self.assertEqual(Outcome.FAILED, (await member.execute(call)).outcome)
+            self.assertEqual(["read"], tape)
+
     async def test_residents_can_read_names_and_monthly_transactions_from_group(self) -> None:
         fixture = _fixture("monthly-contribution-summary")
         call = Call(
