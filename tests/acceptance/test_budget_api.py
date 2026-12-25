@@ -25,7 +25,7 @@ from hackerspace_backend.application.budget import (
 from hackerspace_backend.application.budget_reports import project_incoming
 from hackerspace_backend.domain.budget_expense import ExpensePurpose
 from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, ReceiptStatus
-from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLine
+from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLimit, RefundLine
 from hackerspace_backend.domain.budget_tariff import TariffVersion
 
 from .test_budget_loop import ScriptedModel
@@ -278,6 +278,67 @@ class BudgetApiTest(unittest.TestCase):
             ),
             report.factual_rows[1].cells(),
         )
+
+    def test_allocation_tool_clears_refund_limits_and_protects_linked_refunds(self) -> None:
+        month = self.payment_date.replace(day=1)
+        case = self.budget.record_assertion(
+            BudgetTurn(1, "limit-test-receipt", True),
+            ReceiptEvidence(25_000, self.payment_date, "space-recipient"),
+        )
+        payment_id = case.payment.id
+        accountant = BudgetTurn(2, "set-limit", payment_id=payment_id)
+        self.budget.record_allocation(
+            accountant, (AllocationLine(Purpose.CONTRIBUTION, 25_000, month, "1"),)
+        )
+        self.budget.confirm_receipts(BudgetTurn(2, "received-for-limit"), (payment_id,))
+        source = ContributionSource(payment_id, 0)
+        limit = RefundLimit(source, 10_000, "cap")
+        self.budget.set_refund_limit(accountant, limit)
+        payout = self.budget.record_refund(
+            BudgetTurn(2, "payout"), amount=5_000, paid_on=self.payment_date, recipient="test"
+        )
+        refund_lines = (RefundLine(source, 5_000),)
+
+        def edit(period: str, ref: str) -> Outcome:
+            return asyncio.run(
+                BudgetBridge(self.budget, BudgetTurn(2, ref, payment_id=payment_id)).execute(
+                    Call(
+                        "record_allocation",
+                        {
+                            "lines": [
+                                {
+                                    "purpose": "contribution",
+                                    "amount": 25_000,
+                                    "period": period,
+                                    "resident_id": "1",
+                                }
+                            ],
+                            "reason": "test period correction",
+                        },
+                        ref,
+                    )
+                )
+            ).outcome
+
+        self.assertEqual(Outcome.OK, edit("2026-11-01", "new-month"))
+        changed = self.store.get(payment_id)
+        self.assertEqual(date(2026, 11, 1), changed.payment.factual_lines[0].period)
+        with self.assertRaisesRegex(ValueError, "agreed source limit"):
+            self.budget.allocate_refund(accountant, payout.id, refund_lines)
+        self.budget.set_refund_limit(accountant, limit)
+        self.budget.allocate_refund(accountant, payout.id, refund_lines)
+        self.assertEqual(Outcome.OK, edit("2026-11-01", "identical-split"))
+        self.assertEqual(Outcome.CLARIFY, edit("2026-10-01", "blocked-month"))
+        self.assertEqual(changed, self.store.get(payment_id))
+        self.budget.allocate_refund(accountant, payout.id, refund_lines)
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                [("new-month", "test period correction")],
+                connection.execute(
+                    "SELECT source_ref, reason FROM budget_allocation_edit WHERE payment_id = ?",
+                    (payment_id,),
+                ).fetchall(),
+            )
 
     def test_refund_affects_cash_before_allocation_and_caps_reversals(self) -> None:
         accountant = BudgetTurn(2, "receipt")
