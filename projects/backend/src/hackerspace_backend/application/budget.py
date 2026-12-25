@@ -27,6 +27,7 @@ class BudgetRoles:
     accountant_id: int
     administrator_id: int
     events_lead_id: int
+    expense_recorder_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -331,9 +332,13 @@ class Budget:
             BudgetCase(payment, turn.actor_id, evidence), fingerprint=fingerprint
         )
 
+    def can_record_expense(self, actor_id: int) -> bool:
+        return actor_id in (self._roles.accountant_id, self._roles.expense_recorder_id)
+
     def capabilities(self, turn: BudgetTurn) -> tuple[str, ...]:
         roles = (
             ("accountant", turn.actor_id == self._roles.accountant_id),
+            ("expense_recorder", turn.actor_id == self._roles.expense_recorder_id),
             ("administrator", turn.actor_id == self._roles.administrator_id),
             ("events_lead", turn.actor_id == self._roles.events_lead_id),
             ("resident", turn.is_resident),
@@ -580,7 +585,8 @@ class Budget:
         purpose: ExpensePurpose,
         comment: str = "",
     ) -> Expense:
-        self._require_accountant(turn)
+        if not self.can_record_expense(turn.actor_id):
+            self._forbid(turn)
         if turn.local_date is not None and paid_on > turn.local_date:
             raise ValueError("expense date cannot be in the future")
         return self._repository.record_expense(

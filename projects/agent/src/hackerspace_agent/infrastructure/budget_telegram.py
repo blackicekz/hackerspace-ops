@@ -446,7 +446,7 @@ class TelegramBudget:
             except TelegramError as error:
                 trace("telegram.receipt_download_error", level=logging.WARNING, error=error)
                 receipt, fingerprint, receipt_media = {"status": "unavailable"}, None, None
-            if sender.id == self._accountant_id and receipt is not None:
+            if self._budget.can_record_expense(sender.id) and receipt is not None:
                 amount, paid_on = receipt.get("amount"), receipt.get("date")
                 if (
                     receipt.get("currency") == "KZT"

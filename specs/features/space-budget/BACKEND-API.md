@@ -83,10 +83,16 @@ another expense.
 | `confirm_receipts` | Records receipt for the selected pending cases, leaving agreement on allocation as a separate operation. |
 | `mark_not_received` | Resolves a pending claim as not received at the accountant's direction. |
 | `record_dnd_collection` | Accountant only. Saves one complete D&D report as factual income rows, with the master in the comment for funds held by the master. An identical replay of the same source returns the saved batch. Does not settle funds held by the master. |
-| `record_expense` | Records an actual expense reported by the accountant. Amount and date may come from the current KZT receipt. If omitted, the target month is the month of payment. |
+| `record_expense` | Records an actual expense reported by the primary accountant or the configured expense recorder in the private budget workflow. Amount and date may come from the current KZT receipt. If omitted, the target month is the month of payment. Other actors are rejected without recording an expense. |
 | `record_refund` | Records an actual refund and returns its reference. |
 | `set_refund_limit` | Records the accountant's limit for an identified factual contribution line. |
 | `allocate_refund` | Validates and allocates an actual refund against factual contribution lines. |
+
+The private agent context identifies the additional recorder with the `expense_recorder`
+role. This grants expense recording only: it does not grant access to another user's
+payment cases, confirmation of incoming payments, D&D collections or refunds. Incoming
+payment cards still go to the primary accountant. Without a configured recorder,
+only the primary accountant can record expenses.
 
 An attached receipt supplies the bank facts directly. A text-only claim or
 accountant's report requires the applicable facts in the tool arguments.

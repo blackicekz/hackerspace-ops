@@ -57,7 +57,12 @@ def build_budget_components(config: BudgetConfig) -> tuple[Budget, SqliteBudgetS
     database = Path(config.sqlite_path)
     database.parent.mkdir(parents=True, exist_ok=True)
     store = SqliteBudgetStore(database)
-    roles = BudgetRoles(config.accountant_id, config.administrator_id, config.events_lead_id)
+    roles = BudgetRoles(
+        config.accountant_id,
+        config.administrator_id,
+        config.events_lead_id,
+        expense_recorder_id=config.expense_recorder_id,
+    )
     journal = None
     reader = _journal_reader(config)
     if reader is not None:

@@ -104,7 +104,10 @@ The full procedure is [`docs/workflows/implement-feature.md`](docs/workflows/imp
 ### Space budget bot
 
 Set `HACKERSPACE_BUDGET_ENABLED=1` to enable the budget handler. Configure the
-Telegram user IDs for the accountant, bot administrator and events lead. Set
+Telegram user IDs for the accountant, bot administrator and events lead. Optionally set
+`HACKERSPACE_EXPENSE_RECORDER_ID` in the operator's deployment environment to a second
+Telegram user ID. Both users can record completed expenses in private chat; the second
+user does not receive payment cards or get other accountant permissions. Set
 `HACKERSPACE_RESIDENT_CHAT_ID` to the membership chat and make the bot an
 administrator of that chat for membership lookups. Set
 `HACKERSPACE_BUDGET_RECIPIENTS` to the comma-separated references that identify

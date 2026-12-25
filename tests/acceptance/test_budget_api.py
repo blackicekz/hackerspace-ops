@@ -42,7 +42,9 @@ class BudgetApiTest(unittest.TestCase):
             self.store,
             Identifiers(),
             self.store,
-            BudgetRoles(accountant_id=2, administrator_id=3, events_lead_id=4),
+            BudgetRoles(
+                accountant_id=2, administrator_id=3, events_lead_id=4, expense_recorder_id=5
+            ),
             frozenset({"space-recipient", "+7 (700) 123-45-67"}),
         )
         self.payment_date = date(2026, 12, 2)
@@ -104,15 +106,17 @@ class BudgetApiTest(unittest.TestCase):
             "purpose": "Регулярные платежи",
             "comment": "Туалетная бумага",
         }
-        for actor, target in ((1, None), (2, None), (2, "2026-11-01")):
-            turn = BudgetTurn(actor, str((actor, target)), local_date=self.payment_date)
+        for actor, target in ((1, None), (2, None), (3, None), (5, "2026-11-01")):
+            turn = BudgetTurn(
+                actor, str((actor, target)), is_resident=True, local_date=self.payment_date
+            )
             args = {**data, **({"target_month": target} if target else {})}
             result = asyncio.run(
                 BudgetBridge(self.budget, turn, attachment).execute(
                     Call("record_expense", args, "expense")
                 )
             )
-            self.assertEqual(Outcome.OK if actor == 2 else Outcome.FORBIDDEN, result.outcome)
+            self.assertEqual(Outcome.OK if actor in {2, 5} else Outcome.FORBIDDEN, result.outcome)
         expenses = self.store.expense_snapshot()
         self.assertCountEqual(
             [(2700, "2026-12-01", "2026-12-01"), (2700, "2026-12-01", "2026-11-01")],
@@ -122,6 +126,21 @@ class BudgetApiTest(unittest.TestCase):
             ],
         )
         self.assertEqual((), self.store.snapshot())
+
+    def test_expense_recorder_does_not_get_primary_accountant_permissions(self) -> None:
+        recorder = BudgetTurn(5, "expense-recorder", is_resident=True, local_date=self.payment_date)
+        bridge = BudgetBridge(self.budget, recorder)
+        self.assertEqual(
+            ["expense_recorder", "resident"], asyncio.run(bridge.read_context())["roles"]
+        )
+        self.assertEqual(
+            Outcome.FORBIDDEN,
+            asyncio.run(bridge.execute(Call("list_pending_receipts", {}, "pending"))).outcome,
+        )
+        with self.assertRaises(PermissionError):
+            self.budget.record_refund(
+                recorder, amount=1000, paid_on=self.payment_date, recipient="test"
+            )
 
     def test_resident_proposes_split_and_only_accountant_confirms(self) -> None:
         claim = self.budget.record_assertion(

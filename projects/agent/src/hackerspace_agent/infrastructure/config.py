@@ -56,6 +56,7 @@ class BudgetConfig:
     analytics_enabled: bool = False
     contribution_posts_enabled: bool = False
     fundraising_enabled: bool = False
+    expense_recorder_id: int | None = None
 
 
 def load_budget_config(env: Mapping[str, str] | None = None) -> BudgetConfig | None:
@@ -72,7 +73,14 @@ def load_budget_config(env: Mapping[str, str] | None = None) -> BudgetConfig | N
     )
     if not recipient_refs:
         raise ConfigurationError("HACKERSPACE_BUDGET_RECIPIENTS must contain a recipient")
+    expense_recorder_key = "HACKERSPACE_EXPENSE_RECORDER_ID"
+    expense_recorder_id = (
+        _require_int(source, expense_recorder_key) if source.get(expense_recorder_key) else None
+    )
+    if expense_recorder_id is not None and expense_recorder_id <= 0:
+        raise ConfigurationError(f"{expense_recorder_key} must be a positive Telegram user ID")
     return BudgetConfig(
+        expense_recorder_id=expense_recorder_id,
         accountant_id=_require_int(source, "HACKERSPACE_ACCOUNTANT_ID"),
         administrator_id=_require_int(source, "HACKERSPACE_BOT_ADMIN_ID"),
         events_lead_id=_require_int(source, "HACKERSPACE_EVENTS_LEAD_ID"),
