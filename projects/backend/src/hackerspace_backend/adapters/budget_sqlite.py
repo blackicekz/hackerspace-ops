@@ -94,6 +94,12 @@ CREATE TABLE IF NOT EXISTS budget_intermediary (
     period TEXT,
     case_id TEXT UNIQUE REFERENCES budget_case(id)
 );
+CREATE TABLE IF NOT EXISTS budget_intermediary_attachment (
+    route_id TEXT PRIMARY KEY REFERENCES budget_intermediary(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS budget_intermediary_attachment_fingerprint
+ON budget_intermediary_attachment(fingerprint);
 CREATE TABLE IF NOT EXISTS budget_receipt_fingerprint (
     fingerprint TEXT PRIMARY KEY,
     case_id TEXT NOT NULL REFERENCES budget_case(id)
@@ -294,7 +300,13 @@ class SqliteBudgetStore:
             row = connection.execute(
                 "SELECT id FROM budget_intermediary WHERE source_ref = ?", (transfer.source_ref,)
             ).fetchone()
-            return self._read_intermediary(connection, str(row[0]))
+            route_id = str(row[0])
+            if receipt_fingerprint is not None:
+                connection.execute(
+                    "INSERT OR IGNORE INTO budget_intermediary_attachment VALUES (?, ?)",
+                    (route_id, receipt_fingerprint),
+                )
+            return self._read_intermediary(connection, route_id)
 
     def get_intermediary(self, transfer_id: str) -> IntermediaryTransfer:
         with self._connection() as connection:
@@ -323,19 +335,26 @@ class SqliteBudgetStore:
         )
 
     @staticmethod
-    def _replace_provisional_route(
-        connection: sqlite3.Connection, source: str, submitter: int, onward_route_id: str | None
+    def _replace_provisional_routes(
+        connection: sqlite3.Connection,
+        source: str,
+        submitter: int,
+        onward_route_id: str | None,
+        fingerprint: str | None,
     ) -> None:
-        route = connection.execute(
-            "SELECT id, resident_id, case_id FROM budget_intermediary WHERE source_ref = ?",
-            (source,),
-        ).fetchone()
-        if route is None:
-            return
-        route_id, owner, linked_receipt = route
-        if owner != submitter or linked_receipt is not None or route_id == onward_route_id:
+        routes = connection.execute(
+            "SELECT id, resident_id, case_id FROM budget_intermediary WHERE source_ref = ? "
+            "OR id IN (SELECT route_id FROM budget_intermediary_attachment WHERE fingerprint = ?)",
+            (source, fingerprint),
+        ).fetchall()
+        if any(
+            owner != submitter or linked_receipt is not None or route_id == onward_route_id
+            for route_id, owner, linked_receipt in routes
+        ):
             raise ValueError("existing intermediary route requires manual reconciliation")
-        connection.execute("DELETE FROM budget_intermediary WHERE id = ?", (route_id,))
+        connection.executemany(
+            "DELETE FROM budget_intermediary WHERE id = ?", ((route[0],) for route in routes)
+        )
 
     def record_claim(
         self, case: BudgetCase, *, route_id: str | None = None, fingerprint: str | None = None
@@ -351,7 +370,9 @@ class SqliteBudgetStore:
                 existing = self._read(connection, str(matched[0]))
                 self._check_route(connection, route_id, existing.payment.id)
                 if not evidence.cash_handover and not existing.evidence.cash_handover:
-                    self._replace_provisional_route(connection, source, submitter, route_id)
+                    self._replace_provisional_routes(
+                        connection, source, submitter, route_id, fingerprint
+                    )
                 return existing
 
             matched = connection.execute(
@@ -415,7 +436,9 @@ class SqliteBudgetStore:
                     (fingerprint, case.payment.id),
                 )
             if not evidence.cash_handover and not case.evidence.cash_handover:
-                self._replace_provisional_route(connection, source, submitter, route_id)
+                self._replace_provisional_routes(
+                    connection, source, submitter, route_id, fingerprint
+                )
             return case
 
     @staticmethod

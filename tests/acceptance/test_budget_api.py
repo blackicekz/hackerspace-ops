@@ -545,6 +545,56 @@ class BudgetApiTest(unittest.TestCase):
                 [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
             )
 
+    def test_recognized_file_replaces_an_unlinked_route_from_a_different_source(self) -> None:
+        fingerprint = "synthetic-shared-file"
+        unknown = self.budget.record_intermediary(
+            BudgetTurn(1, "opaque-first-file", True),
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="50000",
+            period=None,
+            receipt_fingerprint=fingerprint,
+        )
+        saved = self.budget.record_assertion(
+            BudgetTurn(1, "recognized-forward", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+            fingerprint=fingerprint,
+        )
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(unknown.id)
+        with self.assertRaises(KeyError):
+            self.budget.record_assertion(
+                BudgetTurn(8, "unrelated-onward-file", True),
+                ReceiptEvidence(25_000, self.payment_date, "space-recipient", "unrelated-bank"),
+                route_id=unknown.id,
+            )
+        self.assertEqual((saved,), self.store.snapshot())
+
+    def test_recognized_file_does_not_remove_a_linked_route_at_a_different_source(self) -> None:
+        fingerprint = "synthetic-linked-file"
+        route = self.budget.record_intermediary(
+            BudgetTurn(1, "opaque-linked-file", True),
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="50000",
+            period=None,
+            receipt_fingerprint=fingerprint,
+        )
+        linked = self.budget.record_assertion(
+            BudgetTurn(8, "valid-onward-file", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient", "onward-bank"),
+            route_id=route.id,
+            fingerprint="separate-file",
+        )
+        with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+            self.budget.record_assertion(
+                BudgetTurn(1, "recognized-linked-forward", True),
+                ReceiptEvidence(50_000, self.payment_date, "space-recipient", "another-bank"),
+                fingerprint=fingerprint,
+            )
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+        self.assertEqual((linked,), self.store.snapshot())
+
     def test_direct_receipt_replaces_earlier_unlinked_route_for_the_same_source(self) -> None:
         turn = BudgetTurn(1, "reclassified-source", is_resident=True)
         provisional = self.budget.record_intermediary(
