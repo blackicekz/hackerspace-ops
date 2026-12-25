@@ -7,7 +7,7 @@ from re import escape as regex_escape
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from hackerspace_backend.application.prepare_event import PrepareEvent
+from hackerspace_backend.application.prepare_event import EventDraftForbidden, PrepareEvent
 from hackerspace_backend.domain.event_proposal import EventPreview, Participation, PublicEvent
 from telegram import (
     Bot,
@@ -197,11 +197,17 @@ class TelegramEventIntake:
         user = message.from_user
         if user is None or user.is_bot:
             return
-        member = await bot.get_chat_member(self._resident_chat_id, user.id)
-        if member.status not in {"member", "administrator", "creator"}:
+        try:
+            member = await bot.get_chat_member(self._resident_chat_id, user.id)
+            verified = member.status in {"member", "administrator", "creator"}
+        except TelegramError:
+            getLogger(__name__).warning("Could not verify event submitter membership")
+            verified = False
+        try:
+            draft = self._prepare.start(uuid4().hex, str(user.id), verified_resident=verified)
+        except EventDraftForbidden:
             await message.reply_text("Подать событие может участник чата резидентов.")
             return
-        draft = self._prepare.start(uuid4().hex, str(user.id))
         state = IntakeDraft(draft.proposal_id, 0, {})
         if message.chat_id == self._resident_chat_id:
             self._replies.save(message.chat_id, message.message_id, state)

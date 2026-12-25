@@ -168,7 +168,7 @@ class EventParticipationTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn('href="https://t.me/blackicehackerspace/115"', caption)
                     self.assertNotIn("старое", caption)
                     proposal_id = str(index)
-                    prepare.start(proposal_id, "701")
+                    prepare.start(proposal_id, "701", verified_resident=True)
                     prepare.set_preview(
                         proposal_id, "701", 0, EventPreview(event, "main", caption, "cover")
                     )

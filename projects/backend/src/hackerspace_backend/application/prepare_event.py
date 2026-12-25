@@ -8,11 +8,19 @@ from hackerspace_backend.application.event_store import (
 from hackerspace_backend.domain.event_proposal import EventPreview, EventProposalDraft
 
 
+class EventDraftForbidden(PermissionError):
+    """Draft creation requires verified resident membership."""
+
+
 class PrepareEvent:
     def __init__(self, store: EventProposalStore) -> None:
         self._store = store
 
-    def start(self, proposal_id: str, author_id: str) -> EventProposalDraft:
+    def start(
+        self, proposal_id: str, author_id: str, *, verified_resident: bool
+    ) -> EventProposalDraft:
+        if not verified_resident:
+            raise EventDraftForbidden("draft creation requires a verified resident")
         draft = EventProposalDraft(proposal_id, author_id)
         if not self._store.save(StoredEventProposal(draft), expected=None):
             raise ValueError("event proposal already exists")

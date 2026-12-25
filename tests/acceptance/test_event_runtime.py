@@ -8,15 +8,70 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from hackerspace_agent.infrastructure.bootstrap import build_application
 from hackerspace_agent.infrastructure.config import EventConfig, load_event_config
+from hackerspace_agent.infrastructure.event_dialogue_store import EventDialogueStore
+from hackerspace_agent.infrastructure.event_intake import TelegramEventIntake
 from hackerspace_backend.adapters.event_sqlite import SqliteEventProposalStore
 from hackerspace_backend.application.event_store import PublicationStatus
-from hackerspace_backend.application.prepare_event import PrepareEvent
+from hackerspace_backend.application.prepare_event import EventDraftForbidden, PrepareEvent
 from hackerspace_backend.domain.event_proposal import EventPreview, Participation, PublicEvent
 from telegram import Message, Update
+from telegram.error import NetworkError
 from telegram.ext import Application
 
 
 class EventRuntimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_draft_creation_requires_verified_residency_in_backend_and_telegram(self) -> None:
+        with TemporaryDirectory() as directory:
+            database = Path(directory) / "events.sqlite"
+            store = SqliteEventProposalStore(database)
+            prepare = PrepareEvent(store)
+            with self.assertRaises(EventDraftForbidden):
+                prepare.start("forbidden", "701", verified_resident=False)
+            self.assertIsNone(store.get("forbidden"))
+            self.assertEqual(
+                "701", prepare.start("direct", "701", verified_resident=True).author_id
+            )
+            self.assertIsNotNone(store.get("direct"))
+
+            bot = AsyncMock()
+            bot.get_chat_member.side_effect = [
+                MagicMock(status="left"),
+                NetworkError("offline"),
+                MagicMock(status="member"),
+            ]
+            message = MagicMock(
+                spec=Message, chat_id=701, from_user=MagicMock(id=701, is_bot=False)
+            )
+            message.reply_text = AsyncMock()
+            intake = TelegramEventIntake(
+                prepare,
+                MagicMock(),
+                MagicMock(),
+                AsyncMock(),
+                -123,
+                datetime.now,
+                EventDialogueStore(database),
+            )
+            with (
+                patch.object(intake, "_advance", new_callable=AsyncMock) as advance,
+                patch(
+                    "hackerspace_agent.infrastructure.event_intake.uuid4",
+                    return_value=MagicMock(hex="telegram-draft"),
+                ),
+            ):
+                for _ in range(2):
+                    await intake.start(message, bot, "Организую встречу")
+                    self.assertIsNone(store.get("telegram-draft"))
+                advance.assert_not_awaited()
+                self.assertEqual(2, message.reply_text.await_count)
+                await intake.start(message, bot, "Организую встречу")
+                advance.assert_awaited_once()
+            draft = store.get("telegram-draft")
+            assert draft is not None
+            self.assertEqual("701", draft.draft.author_id)
+            self.assertEqual(PublicationStatus.DRAFT, draft.status)
+            self.assertFalse(draft.draft.author_approved)
+
     def test_publication_handlers_are_registered_only_when_enabled(self) -> None:
         token = "123456:test-token"
 
@@ -90,7 +145,7 @@ class EventRuntimeTest(unittest.IsolatedAsyncioTestCase):
                 weekly_count=3,
             )
             for key, title in (("confirmed", event.title), ("draft", "ЧАСТНЫЙ ЧЕРНОВИК")):
-                draft = prepare.start(key, "701")
+                draft = prepare.start(key, "701", verified_resident=True)
                 prepare.set_preview(
                     key,
                     "701",
