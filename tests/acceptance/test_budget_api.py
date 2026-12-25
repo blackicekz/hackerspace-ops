@@ -617,20 +617,17 @@ class BudgetApiTest(unittest.TestCase):
         month = date(2026, 12, 1)
         resident = BudgetTurn(1, "first-leg", True)
         self.store.observe_telegram_identity(8, "intermediary", resident=True)
-        result = asyncio.run(
-            BudgetBridge(self.budget, resident).execute(
-                Call(
-                    "record_intermediary_transfer",
-                    {
-                        "intermediary_username": "@intermediary",
-                        "asset": "USDT",
-                        "reported_amount": "50",
-                        "period": month.isoformat(),
-                    },
-                    "first-leg",
-                )
-            )
+        report = Call(
+            "record_intermediary_transfer",
+            {
+                "intermediary_username": "@intermediary",
+                "asset": "USDT",
+                "reported_amount": "50",
+                "period": month.isoformat(),
+            },
+            "first-leg",
         )
+        result = asyncio.run(BudgetBridge(self.budget, resident).execute(report))
         self.assertEqual(Outcome.OK, result.outcome)
         route_id = str(result.data["route_id"])
         self.assertEqual((), self.store.snapshot())
@@ -678,6 +675,17 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual((), claim.payment.agreed)
         replay = self.budget.record_assertion(intermediary, evidence, route_id=route.id)
         self.assertEqual(claim, replay)
+        repeated_route = asyncio.run(BudgetBridge(self.budget, resident).execute(report))
+        self.assertEqual(Outcome.OK, repeated_route.outcome)
+        self.assertEqual(
+            {"route_id": route_id, "status": "awaiting_space_transfer"}, repeated_route.data
+        )
+        self.assertEqual((claim,), self.store.snapshot())
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                [(route_id, claim.payment.id)],
+                connection.execute("SELECT id, case_id FROM budget_intermediary").fetchall(),
+            )
         with self.assertRaises(ValueError):
             self.budget.record_assertion(
                 BudgetTurn(8, "different-leg", True),
@@ -696,6 +704,40 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual((final,), self.store.snapshot())
         self.assertEqual(25_000, final.payment.cash_amount)
         self.assertEqual({month: 25_000}, self.budget.contribution_history(resident))
+
+    def test_matching_known_receipt_keeps_previously_confirmed_amount(self) -> None:
+        original = ReceiptEvidence(
+            25_000, self.payment_date, "space-recipient", "matched-original", "Synthetic payer"
+        )
+        self.budget.record_assertion(BudgetTurn(1, "original-receipt", True), original)
+        (case,) = self.store.snapshot()
+        confirmed = self.budget.record_receipt_decision(
+            BudgetTurn(2, "decision", payment_id=case.payment.id),
+            ReceiptStatus.CONFIRMED,
+            received_amount=30_000,
+            received_on=self.payment_date,
+        )
+        bridge = BudgetBridge(self.budget, BudgetTurn(2, "new-source-known-receipt"))
+        result = asyncio.run(
+            bridge.execute(
+                Call(
+                    "record_known_receipt",
+                    {
+                        "amount": 25_000,
+                        "received_on": self.payment_date.isoformat(),
+                        "recipient": "space-recipient",
+                        "transaction_ref": "matched-original",
+                        "payer_label": "Synthetic payer",
+                    },
+                    "matching-evidence",
+                )
+            )
+        )
+        self.assertEqual(Outcome.OK, result.outcome)
+        self.assertEqual(case.payment.id, result.data["case_id"])
+        self.assertEqual(25_000, result.data["claimed_amount"])
+        self.assertEqual(30_000, result.data["confirmed_amount"])
+        self.assertEqual((confirmed,), self.store.snapshot())
 
     def test_accountant_manual_receipt_is_confirmed_and_repeat_is_one_payment(self) -> None:
         accountant = BudgetTurn(2, "known-receipt")
