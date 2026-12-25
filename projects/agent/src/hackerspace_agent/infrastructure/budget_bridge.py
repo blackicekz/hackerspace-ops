@@ -181,7 +181,8 @@ BUDGET_TOOLS = (
     ),
     Tool(
         "record_expense",
-        "Record a completed expense reported by the accountant. For rent, utilities, internet, "
+        "Record a completed expense. Requires accountant or expense_recorder in context.roles. "
+        "For rent, utilities, internet, "
         "cleaning and supplies use Аренда, Коммуналка, Интернет, Клининг or Хознужды. "
         "For purchases use Мебель, Оборудование or Хобби. Use Депозит or a specific article "
         "for other one-off payments. For supplies, purchases and one-off payments include "

@@ -29,8 +29,10 @@ GitHub Actions supplies `TELEGRAM_BOT_TOKEN` and `GOOGLE_SHEETS_SERVICE_ACCOUNT_
 credential installation step. The workflow combines the Telegram token with operator settings from
 `/opt/github-actions-runner/secrets/hackerspace-ops.env` and writes the Compose `.env` with mode
 `0600`. It writes the Sheets JSON with mode `0600` to the existing private
-`/opt/github-actions-runner/secrets/hackerspace-budget` directory. Run `deploy` after updating
-either Actions secret so both containers pick up the new credentials.
+`/opt/github-actions-runner/secrets/hackerspace-budget` directory. The optional `EXPENSE_RECORDER_ID` Actions secret overrides
+`HACKERSPACE_EXPENSE_RECORDER_ID` for the deployment without changing the primary accountant.
+If the secret is absent, the operator's environment file remains authoritative for this setting.
+Run `deploy` after updating an Actions secret so both containers pick up the new settings.
 
 The operator provisions the budget catalog, the writable Codex OAuth cache directory, and the
 existing SQLite volume before the first deployment. The bot replaces its OAuth cache when it

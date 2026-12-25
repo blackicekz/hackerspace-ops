@@ -4,14 +4,16 @@ from datetime import UTC, date, datetime
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from hackerspace_agent.budget_loop import BudgetLoop, Call, ChatMessage, Json, Reply, Unsupported
 from hackerspace_agent.infrastructure.bootstrap import build_application
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS
+from hackerspace_agent.infrastructure.budget_runtime import build_budget_components
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget, _typing
+from hackerspace_agent.infrastructure.config import load_budget_config
 from hackerspace_agent.infrastructure.contribution_posts import ContributionPosts
 from hackerspace_backend.adapters.budget_sheets import GoogleSheetsJournalReader, payment_row_note
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
@@ -87,6 +89,62 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(stopped.is_set())
         self.assertTrue(stopped.is_set())
         bot.send_chat_action.assert_awaited_once_with(201, ChatAction.TYPING)
+
+    async def test_configured_expense_recorder_can_finish_receipt_after_clarifying(self) -> None:
+        with TemporaryDirectory() as directory:
+            env = {
+                "HACKERSPACE_BUDGET_ENABLED": "1",
+                "HACKERSPACE_ACCOUNTANT_ID": "202",
+                "HACKERSPACE_BOT_ADMIN_ID": "203",
+                "HACKERSPACE_EVENTS_LEAD_ID": "204",
+                "HACKERSPACE_RESIDENT_CHAT_ID": "-100123",
+                "HACKERSPACE_BUDGET_RECIPIENTS": "space",
+                "HACKERSPACE_BUDGET_DB": str(Path(directory) / "budget.sqlite"),
+                "HACKERSPACE_CODEX_CREDENTIAL_CACHE": str(Path(directory) / "unused.json"),
+                "HACKERSPACE_CODEX_ACCOUNT_ID": "unused",
+            }
+            default_config = load_budget_config(env)
+            assert default_config is not None
+            default_budget, _, _ = build_budget_components(default_config)
+            self.assertFalse(default_budget.can_record_expense(205))
+            config = load_budget_config({**env, "HACKERSPACE_EXPENSE_RECORDER_ID": "205"})
+            assert config is not None
+            budget, store, _ = build_budget_components(config)
+            store.accept_provider_notice(205)
+            model = ScriptedModel(
+                Reply("На что потратили?"),
+                Call(
+                    "record_expense",
+                    {
+                        "amount": 2700,
+                        "paid_on": "2026-12-01",
+                        "article": "Хознужды",
+                        "purpose": "Регулярные платежи",
+                        "comment": "Бумага",
+                    },
+                    "expense",
+                ),
+                Reply("Расход записан."),
+            )
+            runtime = TelegramBudget(
+                budget, store, BudgetLoop(model, BUDGET_TOOLS), TestReceiptReader(), -100123, 202
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            receipt = {"amount": "2700", "date": "2026-12-01", "currency": "KZT"}
+            with patch.object(
+                runtime, "_extract", side_effect=[(receipt, None, None), (None,) * 3]
+            ):
+                await runtime.handle(private_update(6, "Оплатил", actor=205), bot)
+                self.assertEqual((), store.expense_snapshot())
+                await runtime.handle(private_update(107, "Бумага", reply_to=106, actor=205), bot)
+
+            self.assertEqual(["expense_recorder", "resident"], model.contexts[0]["roles"])
+            self.assertIn("2700 ₸, дата 2026-12-01", model.requests[1].history[0].text)
+            (expense,) = store.expense_snapshot()
+            self.assertEqual((2700, date(2026, 12, 1)), (expense.amount, expense.paid_on))
+            self.assertEqual((), store.snapshot())
+            bot.send_message.assert_not_awaited()
 
     async def test_clarification_reuses_grouped_private_history_after_reopen(self) -> None:
         with TemporaryDirectory() as directory:
