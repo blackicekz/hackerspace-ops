@@ -9,14 +9,61 @@ from urllib.request import Request
 from hackerspace_backend.adapters.budget_sheets import (
     GoogleSheetsAppendJournal,
     GoogleSheetsJournal,
+    GoogleSheetsJournalReader,
+    payment_row_note,
 )
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget_reports import IncomingJournalRow, IncomingReport
-from hackerspace_backend.domain.budget_payment import Purpose
+from hackerspace_backend.domain.budget_payment import (
+    AllocationLine,
+    Payment,
+    Purpose,
+    ReceiptDecision,
+    ReceiptStatus,
+)
 from hackerspace_backend.infrastructure.budget_export import JournalSync
 
 
 class BudgetSheetsTest(unittest.TestCase):
+    def test_receipt_lookup_requires_all_matching_factual_markers_without_balance(self) -> None:
+        month = date(2026, 12, 1)
+        payment = Payment(
+            "case",
+            40_000,
+            (ReceiptDecision(ReceiptStatus.CONFIRMED, "test", 2, 40_000, month),),
+            agreed=(
+                AllocationLine(Purpose.CONTRIBUTION, 30_000, month, "1"),
+                AllocationLine(Purpose.DONATION, 10_000, month),
+            ),
+        )
+        second_status = "План"
+
+        def read(request: Request) -> dict[str, object]:
+            self.assertIn("H%3AH", request.full_url)
+            rows = [
+                {
+                    "values": [
+                        {
+                            "note": payment_row_note(
+                                payment.id, i, line.amount, month, line.purpose
+                            ),
+                            "effectiveValue": {"stringValue": status},
+                        }
+                    ]
+                }
+                for i, (line, status) in enumerate(
+                    zip(payment.agreed, ("Факт", second_status), strict=True)
+                )
+            ]
+            return {"sheets": [{"data": [{"startColumn": 7, "rowData": rows}]}]}
+
+        reader = GoogleSheetsJournalReader("test-sheet", lambda: "test-token", read=read)
+        self.assertFalse(reader.has_factual_payment(payment))
+        second_status = "Факт"
+        self.assertTrue(reader.has_factual_payment(payment))
+        self.assertFalse(reader.has_factual_payment(replace(payment, id="another-case")))
+        self.assertFalse(reader.has_factual_payment(replace(payment, agreed=())))
+
     def test_replay_replaces_values_and_leaves_only_factual_rows(self) -> None:
         requests: list[Request] = []
         adapter = GoogleSheetsJournal(

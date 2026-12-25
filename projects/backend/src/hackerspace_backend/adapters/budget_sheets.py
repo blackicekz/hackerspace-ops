@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 
 from hackerspace_backend.application.budget_journal import JournalSnapshot, JournalTransaction
 from hackerspace_backend.application.budget_reports import IncomingReport
+from hackerspace_backend.domain.budget_payment import Payment
 
 _COLUMNS = (
     "Дата",
@@ -273,31 +274,38 @@ class GoogleSheetsJournalReader:
         self._access_token = access_token
         self._read = read
 
-    def published_payments(self) -> tuple[frozenset[str], Decimal]:
-        ranges = "&".join(
-            f"ranges={quote(value, safe='')}"
-            for value in (
-                "'Движения ДС'!B:D",
-                "'Движения ДС'!H:H",
-            )
-        )
+    def _publication_data(self, *columns: str) -> dict[str, Any]:
+        regions = (f"'Движения ДС'!{column}" for column in columns)
+        ranges = "&".join(f"ranges={quote(region, safe='')}" for region in regions)
         fields = "sheets(data(startColumn,rowData(values(effectiveValue,note))))"
-        data = self._read(
+        return self._read(
             Request(
                 f"{self._base_url}?{ranges}&fields={quote(fields, safe='')}",
                 headers={"Authorization": f"Bearer {self._access_token()}"},
             )
         )
+
+    @staticmethod
+    def _factual_notes(data: dict[str, Any]) -> frozenset[str]:
         notes: set[str] = set()
+        for sheet in data.get("sheets", []):
+            for block in sheet.get("data", []):
+                if block.get("startColumn") != 7:
+                    continue
+                for row in block.get("rowData", []):
+                    cells = row.get("values", [])
+                    if cells and cells[0].get("effectiveValue", {}).get("stringValue") == "Факт":
+                        notes.add(cells[0].get("note", ""))
+        return frozenset(notes)
+
+    def published_payments(self) -> tuple[frozenset[str], Decimal]:
+        data = self._publication_data("B:D", "H:H")
         balances: list[Decimal] = []
         for sheet in data.get("sheets", []):
             for block in sheet.get("data", []):
                 for row in block.get("rowData", []):
                     cells = row.get("values", [])
-                    if block.get("startColumn") == 7 and cells:
-                        if cells[0].get("effectiveValue", {}).get("stringValue") == "Факт":
-                            notes.add(cells[0].get("note", ""))
-                    elif (
+                    if (
                         block.get("startColumn") == 1
                         and len(cells) >= 3
                         and cells[0].get("effectiveValue", {}).get("stringValue")
@@ -308,7 +316,17 @@ class GoogleSheetsJournalReader:
                             balances.append(Decimal(str(amount)))
         if len(balances) != 1 or not balances[0].is_finite():
             raise ValueError("journal balance is unavailable")
-        return frozenset(notes), balances[0]
+        return self._factual_notes(data), balances[0]
+
+    def has_factual_payment(self, payment: Payment) -> bool:
+        expected = {
+            payment_row_note(payment.id, position, line.amount, line.period, line.purpose)
+            for position, line in enumerate(payment.factual_lines)
+            if line.period is not None
+        }
+        if not expected:
+            return False
+        return expected.issubset(self._factual_notes(self._publication_data("H:H")))
 
     def load(self) -> JournalSnapshot:
         data = self._read(

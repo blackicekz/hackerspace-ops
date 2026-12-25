@@ -641,13 +641,14 @@ class BudgetBridge:
         except PermissionError:
             return ToolResult(Outcome.FORBIDDEN, {})
         except RecipientMismatch:
+            question = (
+                "Получатель в чеке отличается от реквизитов спейса. "
+                "Вы уверены, что это правильная квитанция?"
+            )
             return ToolResult(
                 Outcome.CLARIFY,
-                {
-                    "reason": "recipient_mismatch",
-                    "question": "Получатель в чеке отличается от реквизитов спейса. "
-                    "Вы уверены, что это правильная квитанция?",
-                },
+                {"reason": "recipient_mismatch", "question": question},
+                final_reply=question if call.name == "record_known_receipt" else None,
             )
         except ExpenseSourceConflict:
             return ToolResult(
@@ -665,7 +666,21 @@ class BudgetBridge:
                     {"reason": "invalid_expense_details"},
                     "Расход не записан. Проверьте дату, сумму, статью и описание расхода.",
                 )
-            return ToolResult(Outcome.CLARIFY, {"detail": str(error)})
+            return ToolResult(
+                Outcome.CLARIFY,
+                {"detail": str(error)},
+                final_reply=(
+                    "Решение о поступлении не записано. Проверьте выбранный платёж, сумму и дату."
+                    if call.name
+                    in {
+                        "record_known_receipt",
+                        "confirm_receipt",
+                        "confirm_receipts",
+                        "mark_not_received",
+                    }
+                    else None
+                ),
+            )
         return ToolResult(Outcome.OK, _view(case))
 
     def _contribution_source(self, data: dict[str, Json]) -> ContributionSource:

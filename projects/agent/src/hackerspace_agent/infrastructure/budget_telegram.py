@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from hashlib import sha256
@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import Budget, BudgetTurn
-from hackerspace_backend.domain.budget_payment import ReceiptStatus
+from hackerspace_backend.domain.budget_payment import Payment, ReceiptStatus
 from telegram import (
     Bot,
     ChatMember,
@@ -85,6 +85,51 @@ def _contribution_month(exchanges: tuple[Exchange, ...]) -> str | None:
     )
 
 
+def _receipt_progress(payment: Payment, journal: str | None = None) -> str:
+    decision = payment.decision
+    if decision.status is ReceiptStatus.NOT_RECEIVED:
+        return "Получение: не подтверждено."
+    if decision.status is ReceiptStatus.CLAIMED:
+        allocation = "согласовано" if payment.agreed else "не согласовано"
+        return f"Получение: ожидает подтверждения.\nРазнесение: {allocation}."
+    amount = f"{payment.cash_amount:,}".replace(",", "\u202f")
+    received = f"Получено: {amount} ₸"
+    if decision.received_on is not None:
+        received += f" ({decision.received_on:%d.%m.%Y})"
+    if not payment.factual_lines:
+        return (
+            f"{received}.\nРазнесение: нужно уточнить.\n"
+            "Журнал: без разнесения бот не выгружает строку «Факт»."
+        )
+    return f"{received}.\nРазнесение: согласовано.\n{journal or 'Запись в журнале не проверена.'}"
+
+
+def _receipt_updates(exchanges: tuple[Exchange, ...]) -> tuple[tuple[str, ...], int]:
+    cases: dict[str, None] = {}
+    missing: set[str] = set()
+    for exchange in exchanges:
+        if exchange.result.outcome is not Outcome.OK:
+            continue
+        data = exchange.result.data
+        if exchange.call.name in {
+            "confirm_receipt",
+            "mark_not_received",
+            "record_known_receipt",
+            "record_allocation",
+        } and isinstance(case_id := data.get("case_id"), str):
+            cases[case_id] = None
+        elif exchange.call.name == "confirm_receipts" and isinstance(
+            rows := data.get("results"), list
+        ):
+            for row in rows:
+                if isinstance(row, dict) and isinstance(case_id := row.get("case_id"), str):
+                    if row.get("status") == "not_found":
+                        missing.add(case_id)
+                    else:
+                        cases[case_id] = None
+    return tuple(cases), len(missing)
+
+
 class ReceiptReader(Protocol):
     async def extract(self, content: bytes, media_type: str) -> dict[str, Json]: ...
 
@@ -109,6 +154,7 @@ class TelegramBudget:
         fundraising: Fundraising | None = None,
         fundraising_enabled: bool = False,
         administrator_id: int | None = None,
+        journal_has_payment: Callable[[Payment], bool] | None = None,
     ) -> None:
         self._budget = budget
         self._store = store
@@ -122,6 +168,7 @@ class TelegramBudget:
         self.fundraising = fundraising
         self.fundraising_enabled = fundraising_enabled
         self._administrator_id = administrator_id
+        self._journal_has_payment = journal_has_payment
 
     async def request_fundraising(self, update: Update, bot: Bot) -> None:
         message = update.message
@@ -179,9 +226,22 @@ class TelegramBudget:
         except KeyError:
             await message.reply_text("Платёж с таким номером не найден.")
             return
+        journal = None
+        if self._journal_has_payment is not None and case.payment.factual_lines:
+            try:
+                published = await asyncio.to_thread(self._journal_has_payment, case.payment)
+                journal = (
+                    "Строки «Факт» найдены в журнале."
+                    if published
+                    else "Строки «Факт» пока не найдены в журнале."
+                )
+            except (OSError, ValueError, KeyError) as error:
+                trace("telegram.receipt_journal_check_error", level=logging.WARNING, error=error)
+                journal = "Не удалось проверить журнал."
         reply = await message.reply_text(
             f"Выбран платёж {case.payment.id}, {case.payment.claimed_amount} ₸ "
-            f"от {case.evidence.paid_on:%d.%m.%Y}. Ответьте на это сообщение с решением."
+            f"от {case.evidence.paid_on:%d.%m.%Y}.\n{_receipt_progress(case.payment, journal)}\n"
+            "Для уточнения ответьте на это сообщение."
         )
         self._store.bind_message(_reference(reply.chat_id, reply.message_id), case.payment.id)
 
@@ -494,19 +554,49 @@ class TelegramBudget:
                 self._store.bind_receipt_media(bridge.payment_id, *receipt_media)
             trace("telegram.payment_bound", payment=bridge.payment_id)
         await self.deliver_notifications(bot)
+        reply_body = result.reply
+        has_receipt_update = False
         if sender.id == self._accountant_id:
+            case_ids, missing_cases = _receipt_updates(result.exchanges)
+            has_receipt_update = bool(case_ids or missing_cases)
+            if has_receipt_update:
+                turn = BudgetTurn(sender.id, source)
+                payments = [
+                    self._budget.select_accountant_case(turn, key).payment for key in case_ids
+                ]
+                if len(payments) > 5:
+                    confirmed = [
+                        p for p in payments if p.decision.status is ReceiptStatus.CONFIRMED
+                    ]
+                    allocated = sum(bool(p.factual_lines) for p in confirmed)
+                    summaries = [
+                        f"Получение подтверждено: {len(confirmed)} из {len(payments)}.\n"
+                        f"Разнесено: {allocated} из {len(confirmed)} подтверждённых.\n"
+                        "Записи в журнале не проверены."
+                    ]
+                else:
+                    summaries = [
+                        (f"Платёж {payment.id}:\n" if len(payments) > 1 else "")
+                        + _receipt_progress(payment)
+                        for payment in payments
+                    ]
+                if missing_cases:
+                    summaries.append(f"Платежей не найдено: {missing_cases}.")
+                if result.inability is not None or (
+                    result.exchanges and result.exchanges[-1].result.outcome is Outcome.CLARIFY
+                ):
+                    summaries.append("Последняя операция не завершена. Проверьте детали запроса.")
+                reply_body = "\n\n".join(summaries)
             if self.contribution_posts:
-                for confirmed in self._store.confirmations_from(source, self._accountant_id):
-                    self.contribution_posts.queue(confirmed)
+                for case in self._store.confirmations_from(source, self._accountant_id):
+                    self.contribution_posts.queue(case)
                 if bridge.newly_factual_payment_id:
                     self.contribution_posts.queue(self._store.get(bridge.newly_factual_payment_id))
-            await self._notify_confirmed_submitters(
-                bot, source, message.text or message.caption or ""
-            )
+            await self._notify_confirmed_submitters(bot, source)
         contribution_month = _contribution_month(result.exchanges)
-        if analytics and analytics.photo and result.inability is None:
+        if analytics and analytics.photo and result.inability is None and not has_receipt_update:
             reply, caption = await self._send_chart(
-                message, analytics.photo, result.reply, quote=False
+                message, analytics.photo, reply_body, quote=False
             )
             self._store.record_chat_message(
                 reply.chat_id,
@@ -520,9 +610,9 @@ class TelegramBudget:
                     _reference(reply.chat_id, reply.message_id), bridge.payment_id
                 )
         else:
-            chunk_size = 2000 if len(result.reply) > 3000 else 3000
-            for offset in range(0, len(result.reply), chunk_size):
-                chunk = result.reply[offset : offset + chunk_size]
+            chunk_size = 2000 if len(reply_body) > 3000 else 3000
+            for offset in range(0, len(reply_body), chunk_size):
+                chunk = reply_body[offset : offset + chunk_size]
                 reply = await send_markdown(message.reply_text, chunk)
                 self._store.record_chat_message(
                     reply.chat_id,
@@ -661,7 +751,7 @@ class TelegramBudget:
     ) -> tuple[Message, bool]:
         media = self._store.receipt_media_for_payment(payment_id)
         # Reserve space for the result appended when the accountant decides.
-        if media is not None and len(body.encode("utf-16-le")) <= 1900:
+        if media is not None and len(body.encode("utf-16-le")) <= 1600:
             file_id, media_type = media
             try:
                 attachment = await bot.get_file(file_id)
@@ -745,19 +835,25 @@ class TelegramBudget:
         if updated.payment.decision.status is ReceiptStatus.NOT_RECEIVED:
             label = "Не подтверждено"
         elif updated.payment.factual_lines:
-            label = "Факт"
+            label = "Получено, разнесение согласовано."
         else:
             label = "Получено. Нужно уточнить разнесение."
         trace(
             "telegram.callback_decided", payment=payment_id, outcome=updated.payment.decision.status
         )
-        suffix = f"\n\nРезультат: {label}"
+        suffix = f"\n\nРезультат: {_receipt_progress(updated.payment)}"
         try:
             await query.answer(label)
             if message.caption is not None:
-                await query.edit_message_caption(
-                    caption=message.caption + suffix, caption_entities=message.caption_entities
-                )
+                caption = message.caption + suffix
+                if len(caption.encode("utf-16-le")) <= 2048:
+                    await query.edit_message_caption(
+                        caption=caption, caption_entities=message.caption_entities
+                    )
+                elif updated.payment.decision.source_ref == turn.source_ref:
+                    # Long captions already sent by older versions cannot fit the new status.
+                    await query.edit_message_reply_markup(reply_markup=None)
+                    await bot.send_message(chat_id=message.chat_id, text=suffix.strip())
             else:
                 await query.edit_message_text(
                     f"{message.text or ''}{suffix}", entities=message.entities
@@ -772,11 +868,9 @@ class TelegramBudget:
             if action == "yes" and updated.payment.decision.source_ref.startswith(
                 "telegram-callback:"
             ):
-                await self._notify_confirmed_submitters(
-                    bot, updated.payment.decision.source_ref, "да"
-                )
+                await self._notify_confirmed_submitters(bot, updated.payment.decision.source_ref)
 
-    async def _notify_confirmed_submitters(self, bot: Bot, source: str, answer: str) -> None:
+    async def _notify_confirmed_submitters(self, bot: Bot, source: str) -> None:
         for case in self._store.confirmations_from(source, self._accountant_id):
             payment = case.payment
             if (
@@ -784,31 +878,9 @@ class TelegramBudget:
                 or self._store.confirmation_notice_claimed(payment.id)
             ):
                 continue
-            history = _merge_history(self._store.chat_history(case.submitted_by, before=2**63 - 1))
-            names = self._store.resident_display_names()
-            facts: dict[str, Json] = {
-                "accountant_reply": answer,
-                "received_amount_kzt": payment.cash_amount,
-                "received_on": (payment.decision.received_on or case.evidence.paid_on).isoformat(),
-                "allocation": [
-                    {
-                        "purpose": line.purpose.value,
-                        "amount_kzt": line.amount,
-                        "period": line.period.isoformat() if line.period else None,
-                        "credited_to_other_resident": (
-                            line.resident_id not in {None, str(case.submitted_by)}
-                        ),
-                        "beneficiary": names.get(line.resident_id or ""),
-                    }
-                    for line in payment.factual_lines
-                ],
-            }
             with correlate(source):
-                body = await self._loop.compose_confirmation(
-                    Request("Сообщи отправителю о подтверждении платежа.", history=history),
-                    facts,
-                )
-                if not body or not self._store.claim_confirmation_notice(payment.id):
+                body = _receipt_progress(payment)
+                if not self._store.claim_confirmation_notice(payment.id):
                     continue
                 try:
                     delivered = await send_markdown(

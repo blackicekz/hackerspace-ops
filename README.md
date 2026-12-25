@@ -162,9 +162,11 @@ python -m hackerspace_backend.infrastructure.budget_export \
 This exports the current incoming journal and linked refund reversals. Keep
 historical and manual rows on separate tabs.
 
-If the original card is unavailable, the accountant can use `/budget_case` to
-list recent claims, send `/budget_case PAYMENT_ID`, and reply to the resulting
-card with the decision.
+The accountant receives separate receipt, allocation and journal statuses.
+Use `/budget_case` to list recent claims or `/budget_case PAYMENT_ID` to check
+an exact payment and reply with a decision or clarification. For a confirmed,
+allocated payment, the exact lookup checks whether its factual markers are in
+the journal. An immediate receipt confirmation does not wait for Sheets.
 
 For automatic sync, run one exporter per projection tab and add
 `--watch 30 --access-token-file /run/secrets/sheets-access-token`. The token
