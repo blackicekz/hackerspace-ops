@@ -92,7 +92,7 @@ the original record; different details for that source are rejected without chan
 | `read_journal` | Reads the Google Sheets balance and recent rows for residents, the accountant or the admin. |
 | `record_claim` | Records a provisional receipt, using attached facts when present. Can link the onward transfer from an intermediary. |
 | `record_cash_claim` | Records actual cash handed to the accountant as a resident's claim. |
-| `record_intermediary_transfer` | Issues a route reference without recording funds received by Black Ice. |
+| `record_intermediary_transfer` | Creates or reuses a route for a resident's transfer to an intermediary, without recording funds received by Black Ice. If the current receipt identifies a configured space recipient, the backend refuses the route; the tool returns `direct_space_receipt` and directs the agent to `record_claim`. No route is created in that case. |
 | `record_allocation` | Proposes a split or records the accountant's agreement. For an explicitly self-directed contribution from the payment submitter, pass `resident_id: "self"`. The backend binds this to the authenticated submitter even when membership lookup is unavailable. This does not verify membership, grant any other capability, or bypass accountant confirmation. Do not use `self` when the beneficiary is unclear or on another person's payment. |
 | `record_known_receipt` | Records the accountant's report of a received transfer. A repeated attachment can resolve the existing claim. |
 | `select_payment` | Allows the accountant to bind an explicit payment ID to the current turn without changing payment status. |

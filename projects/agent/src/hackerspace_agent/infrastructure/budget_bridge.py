@@ -6,6 +6,7 @@ from hackerspace_backend.application.budget import (
     Budget,
     BudgetCase,
     BudgetTurn,
+    DirectSpaceReceipt,
     ExpenseSourceConflict,
     InabilityReason,
     ReceiptEvidence,
@@ -484,12 +485,6 @@ class BudgetBridge:
                     )
                     self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "record_intermediary_transfer":
-                    if self._receipt_destination() == "space":
-                        trace("receipt.intermediary_rejected", reason="configured_recipient")
-                        return ToolResult(
-                            Outcome.CLARIFY,
-                            {"reason": "direct_space_receipt", "next_tool": "record_claim"},
-                        )
                     period = _text(data, "period")
                     transfer = self._budget.record_intermediary(
                         self._turn,
@@ -502,6 +497,9 @@ class BudgetBridge:
                         asset=_required_text(data, "asset"),
                         reported_amount=_required_text(data, "reported_amount"),
                         period=date.fromisoformat(period) if period else None,
+                        receipt_recipient_ref=(
+                            _attachment_recipient(self._attachment) if self._attachment else None
+                        ),
                     )
                     return ToolResult(
                         Outcome.OK,
@@ -640,6 +638,11 @@ class BudgetBridge:
                     return ToolResult(Outcome.UNSUPPORTED, {})
         except PermissionError:
             return ToolResult(Outcome.FORBIDDEN, {})
+        except DirectSpaceReceipt:
+            trace("receipt.intermediary_rejected", reason="configured_recipient")
+            return ToolResult(
+                Outcome.CLARIFY, {"reason": "direct_space_receipt", "next_tool": "record_claim"}
+            )
         except RecipientMismatch:
             question = (
                 "Получатель в чеке отличается от реквизитов спейса. "

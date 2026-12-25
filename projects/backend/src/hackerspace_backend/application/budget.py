@@ -174,6 +174,10 @@ class BudgetNotifications(Protocol):
     def record_once(self, notification: AdminNotification) -> None: ...
 
 
+class DirectSpaceReceipt(ValueError):
+    """A receipt to a space recipient cannot be reported as an intermediary transfer."""
+
+
 class RecipientUnknown(ValueError):
     pass
 
@@ -224,9 +228,12 @@ class Budget:
         asset: str,
         reported_amount: str,
         period: date | None,
+        receipt_recipient_ref: str | None = None,
     ) -> IntermediaryTransfer:
         if not turn.is_resident:
             self._forbid(turn)
+        if receipt_recipient_ref and self.is_configured_recipient(receipt_recipient_ref):
+            raise DirectSpaceReceipt("record the receipt as a direct transfer to the space")
         if intermediary_id is not None and intermediary_username is not None:
             raise ValueError("provide one intermediary reference")
         if intermediary_username is not None:

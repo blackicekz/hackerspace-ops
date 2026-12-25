@@ -16,6 +16,7 @@ from hackerspace_backend.application.budget import (
     Budget,
     BudgetRoles,
     BudgetTurn,
+    DirectSpaceReceipt,
     ExpenseSourceConflict,
     InabilityReason,
     ReceiptEvidence,
@@ -476,6 +477,28 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual("@beneficiary", report.factual_rows[0].cells()[1])
         self.assertEqual({month: 25_000}, self.budget.contribution_history(beneficiary))
         self.assertEqual({}, self.budget.contribution_history(BudgetTurn(1, "check", True)))
+
+    def test_backend_owns_direct_receipt_routing_for_intermediary_reports(self) -> None:
+        turn = BudgetTurn(1, "direct-backend", is_resident=True)
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                turn,
+                intermediary_id=2,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+                receipt_recipient_ref="8 (700) 123-45-67",
+            )
+        accepted = self.budget.record_intermediary(
+            turn,
+            intermediary_id=2,
+            asset="KZT",
+            reported_amount="50000",
+            period=None,
+            receipt_recipient_ref="intermediary-account",
+        )
+        self.assertEqual(2, accepted.intermediary_id)
+        self.assertEqual((), self.store.snapshot())
 
     def test_receipt_for_configured_recipient_cannot_create_intermediary_route(self) -> None:
         async def replay() -> None:
