@@ -1077,6 +1077,109 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([], model.requests)
             self.assertFalse(store.confirmation_notice_claimed(payment_id))
 
+    async def test_cash_claim_card_versions_and_confirmation_notice_are_deduplicated(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            roles = BudgetRoles(202, 203, 204)
+            budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
+            store.accept_provider_notice(201)
+            store.accept_provider_notice(202)
+            cash = Call("record_cash_claim", {"amount": 40_000}, "cash")
+            allocation = Call(
+                "record_allocation",
+                {"lines": [{"purpose": "contribution", "amount": 40_000, "period": "2026-12-01"}]},
+                "allocation",
+            )
+            confirm = Call(
+                "confirm_receipt", {"amount": 40_000, "received_on": "2026-12-02"}, "confirm"
+            )
+            actions = (cash, cash, allocation, allocation, confirm, confirm)
+            model = ScriptedModel(*(item for action in actions for item in (action, Reply("Ок."))))
+            runtime = TelegramBudget(
+                budget, store, BudgetLoop(model, BUDGET_TOOLS), TestReceiptReader(), -100123, 202
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            bot.send_message.return_value.message_id = 301
+
+            for _ in range(2):
+                await runtime.handle(private_update(2, "Передал наличные"), bot)
+            bot.send_message.assert_awaited_once()
+            self.assertEqual(202, bot.send_message.await_args.args[0])
+            (case,) = store.snapshot()
+            self.assertEqual(40_000, case.payment.plan_amount)
+            self.assertFalse(store.confirmation_notice_claimed(case.payment.id))
+            for message_id in (3, 4):
+                await runtime.handle(
+                    private_update(message_id, "Взнос за декабрь", reply_to=102), bot
+                )
+            bot.edit_message_text.assert_awaited_once()
+            self.assertEqual(301, bot.edit_message_text.await_args.kwargs["message_id"])
+            self.assertIn("Взнос", bot.edit_message_text.await_args.args[0])
+            bot.send_message.assert_awaited_once()
+
+            bot.send_message.return_value.message_id = 401
+            for _ in range(2):
+                await runtime.handle(private_update(5, "Получил", reply_to=301, actor=202), bot)
+            self.assertEqual(2, bot.send_message.await_count)
+            self.assertEqual(201, bot.send_message.await_args.args[0])
+            self.assertIn("Получено: 40 000 ₸", bot.send_message.await_args.args[1])
+            self.assertTrue(store.confirmation_notice_claimed(case.payment.id))
+            self.assertEqual(2, len(store.get(case.payment.id).payment.decisions))
+
+    async def test_batch_and_matched_known_receipts_notify_only_original_submitters(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            roles = BudgetRoles(202, 203, 204)
+            budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
+            store.accept_provider_notice(202)
+            cases = []
+            for actor in (201, 205, 206):
+                cases.append(
+                    budget.record_assertion(
+                        BudgetTurn(actor, f"source:{actor}", is_resident=True),
+                        ReceiptEvidence(
+                            40_000, date(2026, 12, 2), "space", f"bank-{actor}", "Payer"
+                        ),
+                    )
+                )
+            batch = Call(
+                "confirm_receipts", {"payment_ids": [c.payment.id for c in cases[:2]]}, "batch"
+            )
+            known: dict[str, Json] = {
+                "amount": 40_000,
+                "received_on": "2026-12-02",
+                "recipient": "space",
+                "payer_label": "Payer",
+            }
+            calls = (
+                batch,
+                batch,
+                Call("record_known_receipt", {**known, "transaction_ref": "bank-206"}, "matched"),
+                Call("record_known_receipt", {**known, "transaction_ref": "new-bank"}, "new"),
+            )
+            model = ScriptedModel(*(item for call in calls for item in (call, Reply("Получено."))))
+            runtime = TelegramBudget(
+                budget,
+                store,
+                BudgetLoop(model, BUDGET_TOOLS),
+                TestReceiptReader(),
+                -100123,
+                202,
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            bot.send_message.return_value.message_id = 401
+            for message_id in (5, 5, 6, 7):
+                await runtime.handle(private_update(message_id, "Деньги поступили", actor=202), bot)
+            self.assertCountEqual(
+                [201, 205, 206], [call.args[0] for call in bot.send_message.await_args_list]
+            )
+            self.assertTrue(all(store.confirmation_notice_claimed(c.payment.id) for c in cases))
+            (own,) = [c for c in store.snapshot() if c.submitted_by == 202]
+            self.assertEqual(40_000, own.payment.cash_amount)
+            self.assertFalse(store.confirmation_notice_claimed(own.payment.id))
+
     async def test_accountant_allocation_queues_thanks_once_after_receipt_confirmation(
         self,
     ) -> None:

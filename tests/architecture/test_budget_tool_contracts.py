@@ -35,6 +35,15 @@ class BudgetToolContractTest(unittest.TestCase):
             self.assertEqual(names, {name for name, fields in rows.items() if fields[0] in scopes})
             expected_names |= names
         self.assertEqual(expected_names, set(rows))
+        for tool_name in (
+            "record_claim",
+            "record_cash_claim",
+            "record_allocation",
+            "confirm_receipt",
+            "confirm_receipts",
+            "record_known_receipt",
+        ):
+            self.assertIn("#telegram-receipt-side-effects-and-retries", rows[tool_name][3])
         for tool in (*BUDGET_TOOLS, *GROUP_TOOLS, *CLI_TOOLS, REPORT_TOOL):
             with self.subTest(tool=tool.name):
                 scope, kind, arguments, result, repeat = rows[tool.name]
