@@ -428,6 +428,25 @@ class BudgetApiTest(unittest.TestCase):
         another = self.budget.record_assertion(BudgetTurn(1, "another", True), same_amount)
         self.assertNotEqual(initial.payment.id, another.payment.id)
 
+    def test_receipt_tool_replays_source_but_reconciles_evidence_from_a_new_source(self) -> None:
+        for actor, operation in (
+            (1, self.budget.record_assertion),
+            (2, self.budget.record_known_receipt),
+        ):
+            with self.subTest(actor=actor):
+                turn = BudgetTurn(actor, f"receipt-{actor}", is_resident=True)
+                evidence = ReceiptEvidence(
+                    25_000, self.payment_date, "space-recipient", f"bank-{actor}", "Synthetic payer"
+                )
+                stored = operation(turn, evidence)
+                conflicting = ReceiptEvidence(
+                    30_000, self.payment_date, "space-recipient", f"bank-{actor}", "Synthetic payer"
+                )
+                self.assertEqual(stored, operation(turn, conflicting))
+                with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+                    operation(BudgetTurn(actor, f"forwarded-{actor}", True), conflicting)
+                self.assertEqual(stored, self.store.get(stored.payment.id))
+
     def test_unknown_or_incorrect_recipient_does_not_create_a_claim(self) -> None:
         resident = BudgetTurn(1, "receipt", is_resident=True)
         with self.assertRaises(RecipientUnknown):

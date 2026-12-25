@@ -1,6 +1,7 @@
 import asyncio
 import unittest
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1075,6 +1076,60 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(3, checker.call_count)
             self.assertEqual([], model.requests)
             self.assertFalse(store.confirmation_notice_claimed(payment_id))
+
+    async def test_accountant_allocation_queues_thanks_once_after_receipt_confirmation(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            roles = BudgetRoles(202, 203, 204)
+            budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
+            store.accept_provider_notice(roles.accountant_id)
+            paid = date(2026, 12, 2)
+            claim = budget.record_assertion(
+                BudgetTurn(201, "receipt", is_resident=True), ReceiptEvidence(40_000, paid, "space")
+            )
+            payment_id = claim.payment.id
+            budget.confirm_receipts(BudgetTurn(202, "received"), (payment_id,))
+            store.bind_message("telegram:202:301", payment_id)
+            call = Call(
+                "record_allocation",
+                {
+                    "lines": [
+                        {
+                            "purpose": "contribution",
+                            "amount": 40_000,
+                            "period": "2026-12-01",
+                            "resident_id": "201",
+                        }
+                    ]
+                },
+                "allocation",
+            )
+            model = ScriptedModel(call, Reply("Разнесено."), call, Reply("Разнесено."))
+            loop = BudgetLoop(model, BUDGET_TOOLS)
+            posts = ContributionPosts(store, loop, -100123, lambda: (frozenset(), Decimal(0)))
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            runtime = TelegramBudget(
+                budget,
+                store,
+                loop,
+                TestReceiptReader(),
+                -100123,
+                roles.accountant_id,
+                contribution_posts=posts,
+            )
+            self.assertEqual((), store.pending_contribution_posts())
+            for message_id in (8, 9):
+                await runtime.handle(
+                    private_update(message_id, "Зачти взнос", reply_to=301, actor=202), bot
+                )
+                self.assertEqual(
+                    [payment_id], [case.payment.id for case in store.pending_contribution_posts()]
+                )
+                await posts.deliver(bot)
+                bot.send_message.assert_not_awaited()
 
     async def test_contribution_post_waits_for_matching_factual_sheet_rows(self) -> None:
         with TemporaryDirectory() as directory:
