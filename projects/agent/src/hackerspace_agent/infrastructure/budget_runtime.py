@@ -9,6 +9,7 @@ from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.adapters.google_sheets_auth import GoogleSheetsToken
 from hackerspace_backend.application.budget import Budget, BudgetRoles
 from hackerspace_backend.application.budget_journal import JournalView
+from hackerspace_backend.application.fundraising import FundraisingBudget
 from hackerspace_backend.domain.budget_tariff import TariffVersion
 
 from hackerspace_agent.adapters.budget_codex import CodexBudget
@@ -108,8 +109,11 @@ def build_budget(config: BudgetConfig) -> TelegramBudget:
             store,
             loop,
             config.resident_chat_id,
-            reader.load,
-            lambda: _period_labels(catalog) if catalog is not None else {},
+            FundraisingBudget(
+                reader.load,
+                lambda: _period_labels(catalog) if catalog is not None else {},
+                service.require_fundraising_access,
+            ),
         )
         if reader is not None
         else None
@@ -126,6 +130,5 @@ def build_budget(config: BudgetConfig) -> TelegramBudget:
         contribution_posts=posts,
         fundraising=fundraising,
         fundraising_enabled=config.fundraising_enabled,
-        administrator_id=config.administrator_id,
         journal_has_payment=reader.has_factual_payment if reader is not None else None,
     )

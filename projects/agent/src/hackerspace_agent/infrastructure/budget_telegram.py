@@ -11,7 +11,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
-from hackerspace_backend.application.budget import Budget, BudgetTurn
+from hackerspace_backend.application.budget import Budget, BudgetTurn, FundraisingAccessDenied
 from hackerspace_backend.domain.budget_payment import Payment, ReceiptStatus
 from telegram import (
     Bot,
@@ -153,7 +153,6 @@ class TelegramBudget:
         contribution_posts: ContributionPosts | None = None,
         fundraising: Fundraising | None = None,
         fundraising_enabled: bool = False,
-        administrator_id: int | None = None,
         journal_has_payment: Callable[[Payment], bool] | None = None,
     ) -> None:
         self._budget = budget
@@ -167,7 +166,6 @@ class TelegramBudget:
         self.contribution_posts = contribution_posts
         self.fundraising = fundraising
         self.fundraising_enabled = fundraising_enabled
-        self._administrator_id = administrator_id
         self._journal_has_payment = journal_has_payment
 
     async def request_fundraising(self, update: Update, bot: Bot) -> None:
@@ -176,13 +174,17 @@ class TelegramBudget:
             return
         if message.chat.type != "private" and message.chat_id != self._resident_chat_id:
             return
-        if message.from_user.id not in {self._administrator_id, self._accountant_id}:
-            return
-        if self.fundraising is None:
-            await message.reply_text("Не могу прочитать бюджет и опубликовать сбор.")
-            return
+        actor_id = message.from_user.id
         try:
-            await self.fundraising.publish(bot, datetime.now(LOCAL_TZ).date(), manual=True)
+            if self.fundraising is None:
+                self._budget.require_fundraising_access(actor_id)
+                await message.reply_text("Не могу прочитать бюджет и опубликовать сбор.")
+                return
+            await self.fundraising.publish_manual(
+                bot, datetime.now(LOCAL_TZ).date(), actor_id=actor_id
+            )
+        except FundraisingAccessDenied:
+            return
         except (OSError, TelegramError, ValueError) as error:
             trace("fundraising.manual_error", level=logging.WARNING, error=error)
             await message.reply_text("Не удалось опубликовать сбор.")

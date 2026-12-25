@@ -22,6 +22,10 @@ from hackerspace_backend.domain.budget_refund import Refund, RefundLimit, Refund
 from hackerspace_backend.domain.budget_tariff import TariffVersion
 
 
+class FundraisingAccessDenied(PermissionError):
+    """The actor may not request manual fundraising."""
+
+
 class ExpenseSourceConflict(ValueError):
     """The same source already identifies a different recorded expense."""
 
@@ -335,6 +339,12 @@ class Budget:
         return self._repository.record_claim(
             BudgetCase(payment, turn.actor_id, evidence), fingerprint=fingerprint
         )
+
+    def require_fundraising_access(self, actor_id: int) -> None:
+        if actor_id not in (self._roles.accountant_id, self._roles.administrator_id):
+            raise FundraisingAccessDenied(
+                "only the accountant or administrator may request fundraising"
+            )
 
     def can_record_expense(self, actor_id: int) -> bool:
         return actor_id in (self._roles.accountant_id, self._roles.expense_recorder_id)
