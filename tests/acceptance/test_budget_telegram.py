@@ -1077,6 +1077,58 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([], model.requests)
             self.assertFalse(store.confirmation_notice_claimed(payment_id))
 
+    async def test_bank_replay_of_cash_case_can_supply_first_telegram_card_media(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            roles = BudgetRoles(202, 203, 204)
+            budget = Budget(store, TestIds(), store, roles, frozenset({"space"}))
+            store.accept_provider_notice(201)
+            original = budget.record_cash_claim(
+                BudgetTurn(201, "telegram:201:2", True, local_date=date(2026, 12, 2)),
+                amount=40_000,
+            )
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.return_value = {
+                "amount": "50000",
+                "date": "2026-12-02",
+                "currency": "KZT",
+                "recipient": "space",
+            }
+            call = Call("record_claim", {}, "bank-replay")
+            model = ScriptedModel(
+                call, Reply("Сверил заявление."), call, Reply("Сверил заявление.")
+            )
+            runtime = TelegramBudget(
+                budget,
+                store,
+                BudgetLoop(model, BUDGET_TOOLS),
+                reader,
+                -100123,
+                roles.accountant_id,
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            image = BytesIO()
+            Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+            bot.get_file.return_value.download_as_bytearray.return_value = bytearray(
+                image.getvalue()
+            )
+            bot.send_photo.return_value.message_id = 301
+            self.assertIsNone(store.receipt_media_for_payment(original.payment.id))
+            for file_id in ("first-photo", "later-photo"):
+                update = private_update(2, "Сверь заявление с приложением")
+                update.message.photo = (MagicMock(file_id=file_id),)
+                await runtime.handle(update, bot)
+                self.assertEqual((original,), store.snapshot())
+                self.assertEqual(
+                    ("first-photo", "image/jpeg"),
+                    store.receipt_media_for_payment(original.payment.id),
+                )
+            bot.send_photo.assert_awaited_once()
+            self.assertEqual(202, bot.send_photo.await_args.args[0])
+            self.assertIn("40000 ₸ наличными", bot.send_photo.await_args.kwargs["caption"])
+            bot.edit_message_caption.assert_not_awaited()
+
     async def test_select_payment_binding_survives_restart_and_a_telegram_reply(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "budget.sqlite"

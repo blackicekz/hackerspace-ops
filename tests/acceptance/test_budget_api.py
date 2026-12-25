@@ -580,9 +580,41 @@ class BudgetApiTest(unittest.TestCase):
         evidence = ReceiptEvidence(25_000, self.payment_date, "space-recipient", "actual-bank-id")
         with self.assertRaises(PermissionError):
             self.budget.record_assertion(resident, evidence, route_id=route.id)
-        claim = self.budget.record_assertion(intermediary, evidence, route_id=route.id)
+        onward = BudgetBridge(self.budget, intermediary)
+        actual = asyncio.run(
+            onward.execute(
+                Call(
+                    "record_claim",
+                    {
+                        "route_id": route.id,
+                        "amount": 25_000,
+                        "paid_on": self.payment_date.isoformat(),
+                        "recipient": "space-recipient",
+                        "transaction_ref": "actual-bank-id",
+                    },
+                    "onward-receipt",
+                )
+            )
+        )
+        self.assertEqual(Outcome.OK, actual.outcome)
+        self.assertEqual("proposed", actual.data["allocation_state"])
+        self.assertEqual(
+            [
+                {
+                    "position": 0,
+                    "purpose": "contribution",
+                    "amount": 25_000,
+                    "period": month.isoformat(),
+                    "resident_id": "1",
+                    "tariff_version_id": None,
+                    "comment": "",
+                }
+            ],
+            actual.data["lines"],
+        )
+        (claim,) = self.store.snapshot()
         self.assertEqual(0, claim.payment.cash_amount)
-        self.assertEqual("1", claim.payment.candidate[0].resident_id)
+        self.assertEqual((), claim.payment.agreed)
         replay = self.budget.record_assertion(intermediary, evidence, route_id=route.id)
         self.assertEqual(claim, replay)
         with self.assertRaises(ValueError):

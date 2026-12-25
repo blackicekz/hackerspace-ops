@@ -93,7 +93,7 @@ arguments, outcomes, effects and repeat behavior. The following summarizes the b
 |---|---|
 | `show_resources` | Returns the static Black Ice directory. |
 | `read_journal` | Reads the Google Sheets balance and recent rows for residents, the accountant or the admin. |
-| `record_claim` | Records a new provisional bank receipt, using attached facts when present, or returns the prior case for the same source (which may be a cash claim). Can link the onward transfer from an intermediary. |
+| `record_claim` | Records a new provisional bank receipt, using attached facts when present, or returns the prior case for the same source (which may be a cash claim). A new onward receipt can link an intermediary route and propose credit for the route's resident and period. Telegram may store the first attachment reference even if a replay returns a cash case. |
 | `record_cash_claim` | Records actual cash handed to the accountant as a resident's claim. |
 | `record_intermediary_transfer` | Issues a route reference without recording funds received by Black Ice. |
 | `record_allocation` | Proposes a split or records the accountant's agreement. For an explicitly self-directed contribution from the payment submitter, pass `resident_id: "self"`. The backend binds this to the authenticated submitter even when membership lookup is unavailable. This does not verify membership, grant any other capability, or bypass accountant confirmation. Do not use `self` when the beneficiary is unclear or on another person's payment. |
