@@ -110,7 +110,9 @@ BUDGET_TOOLS = (
         "record_allocation",
         "Record the proposed or agreed split. Contribution periods are first-of-month ISO dates. "
         "Omit period for donations; the backend uses the payment month. "
-        "For another resident use the stated @username. Leave resident_id absent for own payment.",
+        "When the submitter explicitly says the contribution is for themself, use resident_id "
+        "'self' even if their resident role is unavailable. For another resident use the stated "
+        "@username. Do not infer self when the beneficiary is unclear.",
         _schema({"lines": {"type": "array", "items": _LINE}, "reason": _TEXT}, ["lines"]),
     ),
     Tool(
