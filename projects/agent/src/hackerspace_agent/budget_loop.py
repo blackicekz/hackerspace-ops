@@ -49,6 +49,8 @@ class Outcome(StrEnum):
 class ToolResult:
     outcome: Outcome
     data: dict[str, Json]
+    # Optional final presentation supplied by the trusted tool adapter, not the model.
+    final_reply: str | None = None
 
 
 @dataclass(frozen=True)
@@ -179,6 +181,8 @@ class BudgetLoop:
                 if result.outcome in _TERMINAL_OUTCOMES:
                     reason, cause = result.outcome, "backend_outcome"
                     break
+                if result.final_reply is not None:
+                    return TurnResult(result.final_reply, tuple(exchanges))
         except PermissionError as error:
             reason, cause = Outcome.FORBIDDEN, "permission_denied"
             trace("step.error", level=logging.WARNING, stage=stage, step=step, error=error)

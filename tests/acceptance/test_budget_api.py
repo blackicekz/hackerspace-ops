@@ -8,23 +8,27 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from hackerspace_agent.budget_loop import Call, Json, Outcome
-from hackerspace_agent.infrastructure.budget_bridge import BudgetBridge
+from hackerspace_agent.budget_loop import BudgetLoop, Call, Json, Outcome, Reply, Request
+from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS, BudgetBridge
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import (
     AdminNotification,
     Budget,
     BudgetRoles,
     BudgetTurn,
+    ExpenseSourceConflict,
     InabilityReason,
     ReceiptEvidence,
     RecipientMismatch,
     RecipientUnknown,
 )
 from hackerspace_backend.application.budget_reports import project_incoming
+from hackerspace_backend.domain.budget_expense import ExpensePurpose
 from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, ReceiptStatus
 from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLine
 from hackerspace_backend.domain.budget_tariff import TariffVersion
+
+from .test_budget_loop import ScriptedModel
 
 
 class Identifiers:
@@ -126,6 +130,59 @@ class BudgetApiTest(unittest.TestCase):
             ],
         )
         self.assertEqual((), self.store.snapshot())
+
+    def test_direct_expense_defaults_target_month_and_replays_normalized_details(self) -> None:
+        turn = BudgetTurn(5, "expense-source", local_date=self.payment_date)
+
+        def record(target: date | None = None) -> str:
+            return self.budget.record_expense(
+                turn,
+                paid_on=self.payment_date,
+                amount=3200,
+                article="Интернет",
+                purpose=ExpensePurpose.REGULAR,
+                target_month=target,
+            ).id
+
+        original = self.budget.record_expense(
+            turn,
+            paid_on=self.payment_date,
+            amount=3200,
+            article="Интернет",
+            purpose=ExpensePurpose.REGULAR,
+        )
+        self.assertEqual(date(2026, 12, 1), original.target_month)
+        self.assertEqual(original.id, record(date(2026, 12, 1)))
+        with self.assertRaises(ExpenseSourceConflict):
+            record(date(2026, 11, 1))
+        self.assertEqual((original,), self.store.expense_snapshot())
+
+    def test_expense_clarification_and_refusal_cannot_become_model_success(self) -> None:
+        args: dict[str, Json] = {
+            "amount": 3200,
+            "paid_on": "2026-12-02",
+            "article": "Интернет",
+            "purpose": "Регулярные платежи",
+        }
+        for actor, supplied, outcome, message in (
+            (2, {**args, "paid_on": None}, Outcome.CLARIFY, "дату оплаты"),
+            (1, args, Outcome.FORBIDDEN, "недоступна"),
+        ):
+            with self.subTest(actor=actor):
+                model = ScriptedModel(
+                    Call("record_expense", supplied, "expense"), Reply("Расход записан.")
+                )
+                turn = BudgetTurn(actor, f"expense-{actor}", local_date=self.payment_date)
+                result = asyncio.run(
+                    BudgetLoop(model, BUDGET_TOOLS).run(
+                        Request("Оплатил интернет"), BudgetBridge(self.budget, turn)
+                    )
+                )
+                self.assertEqual(outcome, result.exchanges[-1].result.outcome)
+                self.assertIn(message, result.reply)
+                self.assertNotIn("Расход записан", result.reply)
+                self.assertEqual(1, len(model.requests))
+                self.assertEqual((), self.store.expense_snapshot())
 
     def test_expense_recorder_does_not_get_primary_accountant_permissions(self) -> None:
         recorder = BudgetTurn(5, "expense-recorder", is_resident=True, local_date=self.payment_date)

@@ -6,6 +6,7 @@ from hackerspace_backend.application.budget import (
     Budget,
     BudgetCase,
     BudgetTurn,
+    ExpenseSourceConflict,
     InabilityReason,
     ReceiptEvidence,
     RecipientMismatch,
@@ -402,6 +403,54 @@ class BudgetBridge:
             context["payment"] = _view(self._budget.read_case(self._turn))
         return context
 
+    def _record_expense(self, data: dict[str, Json]) -> ToolResult:
+        receipt = self._attachment or {}
+        kzt_receipt = (_text(receipt, "currency") or "").upper() == "KZT"
+        paid = _text(data, "paid_on")
+        if paid is None and kzt_receipt:
+            paid = _text(receipt, "date")
+        if paid is None:
+            return ToolResult(
+                Outcome.CLARIFY,
+                {"reason": "expense_payment_date_missing"},
+                "Расход не записан. Уточните дату оплаты.",
+            )
+        if data.get("amount") is None:
+            receipt_amount = _text(receipt, "amount") if kzt_receipt else None
+            if receipt_amount is None:
+                return ToolResult(
+                    Outcome.CLARIFY,
+                    {"reason": "expense_amount_missing"},
+                    "Расход не записан. Уточните сумму в тенге.",
+                )
+            amount = int(receipt_amount)
+        else:
+            amount = _amount(data)
+        target = _text(data, "target_month")
+        expense = self._budget.record_expense(
+            self._turn,
+            paid_on=date.fromisoformat(paid),
+            amount=amount,
+            article=_required_text(data, "article"),
+            purpose=ExpensePurpose(_required_text(data, "purpose")),
+            target_month=date.fromisoformat(target) if target is not None else None,
+            comment=_text(data, "comment") or "",
+        )
+        formatted_amount = f"{expense.amount:,}".replace(",", "\u202f")
+        return ToolResult(
+            Outcome.OK,
+            {
+                "expense_id": expense.id,
+                "status": "Факт",
+                "amount_kzt": expense.amount,
+                "paid_on": expense.paid_on.isoformat(),
+                "target_month": expense.target_month.isoformat(),
+            },
+            f"Расход записан: {formatted_amount} ₸. "
+            f"Дата оплаты: {expense.paid_on:%d.%m.%Y}. "
+            f"Месяц учёта: {expense.target_month:%m.%Y}.",
+        )
+
     async def execute(self, call: Call) -> ToolResult:
         if call.name == "report_journal" and self._analytics is not None:
             return await self._analytics.execute(self._budget, self._turn, call)
@@ -558,39 +607,7 @@ class BudgetBridge:
                         },
                     )
                 case "record_expense":
-                    receipt = self._attachment or {}
-                    kzt_receipt = (_text(receipt, "currency") or "").upper() == "KZT"
-                    paid = _text(data, "paid_on")
-                    if paid is None and kzt_receipt:
-                        paid = _text(receipt, "date")
-                    if paid is None:
-                        raise ValueError("provide the expense payment date")
-                    expense_date = date.fromisoformat(paid)
-                    target = _text(data, "target_month")
-                    amount = (
-                        int(_required_text(receipt, "amount"))
-                        if data.get("amount") is None and kzt_receipt
-                        else _amount(data)
-                    )
-                    expense = self._budget.record_expense(
-                        self._turn,
-                        paid_on=expense_date,
-                        target_month=date.fromisoformat(target)
-                        if target
-                        else expense_date.replace(day=1),
-                        amount=amount,
-                        article=_required_text(data, "article"),
-                        purpose=ExpensePurpose(_required_text(data, "purpose")),
-                        comment=_text(data, "comment") or "",
-                    )
-                    return ToolResult(
-                        Outcome.OK,
-                        {
-                            "expense_id": expense.id,
-                            "status": "Факт",
-                            "amount_kzt": expense.amount,
-                        },
-                    )
+                    return self._record_expense(data)
                 case "record_refund":
                     refund = self._budget.record_refund(
                         self._turn,
@@ -632,10 +649,22 @@ class BudgetBridge:
                     "Вы уверены, что это правильная квитанция?",
                 },
             )
+        except ExpenseSourceConflict:
+            return ToolResult(
+                Outcome.CLARIFY,
+                {"reason": "expense_source_conflict"},
+                "По этому сообщению уже записан расход с другими данными. Запись не изменена.",
+            )
         except OSError as error:
             trace("backend.io_error", level=logging.ERROR, error=error)
             return ToolResult(Outcome.FAILED, {})
         except (ValueError, KeyError) as error:
+            if call.name == "record_expense":
+                return ToolResult(
+                    Outcome.CLARIFY,
+                    {"reason": "invalid_expense_details"},
+                    "Расход не записан. Проверьте дату, сумму, статью и описание расхода.",
+                )
             return ToolResult(Outcome.CLARIFY, {"detail": str(error)})
         return ToolResult(Outcome.OK, _view(case))
 

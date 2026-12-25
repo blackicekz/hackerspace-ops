@@ -59,12 +59,14 @@ Allocation agreement remains a separate operation.
 
 ## Ordinary expenses
 
-The accountant can record an actual expense with its payment date, target month,
-amount, article and category. Supplies, purchases and one-off payments also need
-a short explanation. The expense is immediately factual in the backend. The
-journal exporter publishes it as «Расход / Факт» on its next successful cycle.
-The cash movement has a negative sign. Replaying the same source does not create
-another expense.
+The primary accountant and the configured expense recorder can record a completed
+expense with its payment date, amount, article and category. Supplies, purchases
+and one-off payments also need a short explanation. A target month is optional:
+the backend defaults it to the payment month and preserves an explicit month.
+The expense is immediately factual in the backend. The journal exporter publishes
+it as «Расход / Факт» on its next successful cycle. The cash movement has a
+negative sign. Replaying the same source with the same normalized details returns
+the original record; different details for that source are rejected without changes.
 
 ## Model tool inventory
 
@@ -83,7 +85,7 @@ another expense.
 | `confirm_receipts` | Records receipt for the selected pending cases, leaving agreement on allocation as a separate operation. |
 | `mark_not_received` | Resolves a pending claim as not received at the accountant's direction. |
 | `record_dnd_collection` | Accountant only. Saves one complete D&D report as factual income rows, with the master in the comment for funds held by the master. An identical replay of the same source returns the saved batch. Does not settle funds held by the master. |
-| `record_expense` | Records an actual expense reported by the primary accountant or the configured expense recorder in the private budget workflow. Amount and date may come from the current KZT receipt. If omitted, the target month is the month of payment. Other actors are rejected without recording an expense. |
+| `record_expense` | Records a completed expense in the private budget workflow. See the tool contract below. |
 | `record_refund` | Records an actual refund and returns its reference. |
 | `set_refund_limit` | Records the accountant's limit for an identified factual contribution line. |
 | `allocate_refund` | Validates and allocates an actual refund against factual contribution lines. |
@@ -93,6 +95,23 @@ role. This grants expense recording only: it does not grant access to another us
 payment cases, confirmation of incoming payments, D&D collections or refunds. Incoming
 payment cards still go to the primary accountant. Without a configured recorder,
 only the primary accountant can record expenses.
+
+#### Expense tool contract
+
+- **Context:** private budget workflow. The agent calls the tool only for a reported
+  completed expense. The backend checks the authenticated actor, not a model claim.
+- **Arguments:** `amount` in whole KZT and `paid_on` as an ISO date may be omitted if
+  the current KZT receipt supplies them. Pass `article` and `purpose`; use `comment`
+  when required by the expense category. An explicit `target_month` is an ISO date
+  on the first of a month. Actor and source are bound by the transport.
+- **Results and effects:** success includes the saved expense ID, amount, payment date,
+  target month and factual status. The bot confirms the write from that result and
+  does not claim Sheets has already been updated. Missing or invalid details produce
+  a clarification, unauthorized actors are refused, and storage failures do not
+  produce a success reply. After an expense tool call, the bot uses its result for
+  the write acknowledgement rather than asking the model to confirm the write.
+- **Repeat:** an identical source and normalized payload return the same expense ID;
+  a conflicting payload leaves the original expense unchanged.
 
 An attached receipt supplies the bank facts directly. A text-only claim or
 accountant's report requires the applicable facts in the tool arguments.

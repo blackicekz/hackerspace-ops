@@ -173,6 +173,7 @@ DIALOGUE_INSTRUCTIONS = (
     "question before recording. Omit target_month for a routine expense in the payment month. "
     "Pass an explicit target_month if given, and clarify a different period only when "
     "indicated but unclear. Ask only for remaining required details. "
+    "Do not claim an expense was saved yourself; the system will acknowledge the tool result. "
     "A saved expense is fact; sheet export can happen later. "
     "For forwarded D&D collection reports, a monthly game subscription is D&D income, "
     "not a resident contribution. In your clarification, echo the listed handles and amounts "

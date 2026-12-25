@@ -124,7 +124,7 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                     },
                     "expense",
                 ),
-                Reply("Расход записан."),
+                Reply("Ложное утверждение: расход уже в Google Sheets."),
             )
             runtime = TelegramBudget(
                 budget, store, BudgetLoop(model, BUDGET_TOOLS), TestReceiptReader(), -100123, 202
@@ -137,12 +137,19 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             ):
                 await runtime.handle(private_update(6, "Оплатил", actor=205), bot)
                 self.assertEqual((), store.expense_snapshot())
-                await runtime.handle(private_update(107, "Бумага", reply_to=106, actor=205), bot)
+                follow_up = private_update(107, "Бумага", reply_to=106, actor=205)
+                await runtime.handle(follow_up, bot)
 
+            self.assertEqual(2, len(model.requests))
             self.assertEqual(["expense_recorder", "resident"], model.contexts[0]["roles"])
             self.assertIn("2700 ₸, дата 2026-12-01", model.requests[1].history[0].text)
             (expense,) = store.expense_snapshot()
             self.assertEqual((2700, date(2026, 12, 1)), (expense.amount, expense.paid_on))
+            reply = follow_up.message.reply_text.await_args.args[0]
+            self.assertIn("Расход записан", reply)
+            self.assertIn("2 700 ₸", reply)
+            self.assertIn("12.2026", reply)
+            self.assertNotIn("Google Sheets", reply)
             self.assertEqual((), store.snapshot())
             bot.send_message.assert_not_awaited()
 
