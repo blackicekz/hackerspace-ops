@@ -320,12 +320,29 @@ class SqliteBudgetStore:
             date.fromisoformat(period) if period is not None else None,
         )
 
+    @staticmethod
+    def _replace_provisional_route(
+        connection: sqlite3.Connection, source: str, submitter: int, onward_route_id: str | None
+    ) -> None:
+        route = connection.execute(
+            "SELECT id, resident_id, case_id FROM budget_intermediary WHERE source_ref = ?",
+            (source,),
+        ).fetchone()
+        if route is None:
+            return
+        route_id, owner, linked_receipt = route
+        if owner != submitter or linked_receipt is not None or route_id == onward_route_id:
+            raise ValueError("existing intermediary route requires manual reconciliation")
+        connection.execute("DELETE FROM budget_intermediary WHERE id = ?", (route_id,))
+
     def record_claim(
         self, case: BudgetCase, *, route_id: str | None = None, fingerprint: str | None = None
     ) -> BudgetCase:
         evidence = case.evidence
         source = case.payment.decision.source_ref
         with self._connection(write=True) as connection:
+            if not evidence.cash_handover:
+                self._replace_provisional_route(connection, source, case.submitted_by, route_id)
             matched = connection.execute(
                 "SELECT case_id FROM budget_claim_source WHERE source_ref = ?", (source,)
             ).fetchone()

@@ -100,6 +100,13 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             budget = Budget(
                 store, TestIds(), store, BudgetRoles(202, 203, 204), frozenset({"space"})
             )
+            provisional = budget.record_intermediary(
+                BudgetTurn(201, "telegram:201:2", True),
+                intermediary_id=202,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+            )
             reader = AsyncMock(spec=TestReceiptReader)
             reader.extract.return_value = {
                 "amount": "50000",
@@ -142,6 +149,8 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             (case,) = store.snapshot()
             self.assertEqual(50_000, case.payment.plan_amount)
             self.assertEqual(case.payment.id, store.payment_for_message("telegram:201:2"))
+            with self.assertRaises(KeyError):
+                store.get_intermediary(provisional.id)
             with closing(sqlite3.connect(path)) as connection:
                 self.assertEqual(
                     [], connection.execute("SELECT id FROM budget_intermediary").fetchall()

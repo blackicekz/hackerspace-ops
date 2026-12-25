@@ -524,6 +524,45 @@ class BudgetApiTest(unittest.TestCase):
                 [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
             )
 
+    def test_direct_receipt_replaces_earlier_unlinked_route_for_the_same_source(self) -> None:
+        turn = BudgetTurn(1, "reclassified-source", is_resident=True)
+        provisional = self.budget.record_intermediary(
+            turn, intermediary_id=2, asset="KZT", reported_amount="50000", period=None
+        )
+        with self.assertRaises(RecipientMismatch):
+            self.budget.record_assertion(
+                turn, ReceiptEvidence(50_000, self.payment_date, "not-the-space")
+            )
+        self.assertEqual(provisional, self.store.get_intermediary(provisional.id))
+        actual = self.budget.record_assertion(
+            turn, ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        )
+        self.assertEqual((actual,), self.store.snapshot())
+        self.assertEqual(50_000, actual.payment.plan_amount)
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(provisional.id)
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                turn, intermediary_id=2, asset="KZT", reported_amount="50000", period=None
+            )
+
+    def test_direct_receipt_does_not_replace_an_intermediary_with_an_onward_receipt(self) -> None:
+        turn = BudgetTurn(1, "linked-route-source", is_resident=True)
+        route = self.budget.record_intermediary(
+            turn, intermediary_id=2, asset="KZT", reported_amount="50000", period=None
+        )
+        onward = self.budget.record_assertion(
+            BudgetTurn(2, "separate-onward-source", is_resident=True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient", "onward"),
+            route_id=route.id,
+        )
+        with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+            self.budget.record_assertion(
+                turn, ReceiptEvidence(50_000, self.payment_date, "space-recipient", "other")
+            )
+        self.assertEqual((onward,), self.store.snapshot())
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+
     def test_receipt_for_configured_recipient_cannot_create_intermediary_route(self) -> None:
         async def replay() -> None:
             turn = BudgetTurn(1, "direct-receipt", True)
