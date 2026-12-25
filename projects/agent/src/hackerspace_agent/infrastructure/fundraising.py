@@ -1,13 +1,12 @@
 import asyncio
 import logging
 from calendar import monthrange
-from collections.abc import Callable, Mapping
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
-from hackerspace_backend.application.budget_journal import JournalSnapshot
+from hackerspace_backend.application.fundraising import FundraisingBudget
 from telegram import Bot
 from telegram.error import TelegramError
 
@@ -15,7 +14,6 @@ from hackerspace_agent.budget_loop import BudgetLoop, Json, Request
 from hackerspace_agent.budget_trace import trace
 from hackerspace_agent.infrastructure.telegram_markdown import send_markdown
 
-RENT = Decimal(650_000)
 LOCAL_TZ = ZoneInfo("Asia/Almaty")
 
 
@@ -29,14 +27,12 @@ class Fundraising:
         store: SqliteBudgetStore,
         loop: BudgetLoop,
         chat_id: int,
-        read: Callable[[], JournalSnapshot],
-        periods: Callable[[], Mapping[date, str]],
+        budget: FundraisingBudget,
     ) -> None:
         self._store = store
         self._loop = loop
         self._chat_id = chat_id
-        self._read = read
-        self._periods = periods
+        self._budget = budget
         self._lock = asyncio.Lock()
 
     async def run(self, bot: Bot) -> None:
@@ -60,56 +56,47 @@ class Fundraising:
         if now.hour >= 12 and today.day in {2 if included else 1, 5, 8, *range(9, 32)}:
             await self.publish(bot, today)
 
-    async def publish(
-        self, bot: Bot, today: date, *, monthly: bool = False, manual: bool = False
+    async def publish_manual(self, bot: Bot, today: date, *, actor_id: int) -> bool:
+        return await self._publish(bot, today, manual_actor_id=actor_id)
+
+    async def publish(self, bot: Bot, today: date, *, monthly: bool = False) -> bool:
+        return await self._publish(bot, today, monthly=monthly)
+
+    async def _publish(
+        self, bot: Bot, today: date, *, monthly: bool = False, manual_actor_id: int | None = None
     ) -> bool:
         async with self._lock:
             slot = f"monthly:{today:%Y-%m}" if monthly else f"appeal:{today}"
-            if not manual and self._store.group_publication_exists(self._chat_id, slot):
-                return False
-            journal = await asyncio.to_thread(self._read)
-            balance = Decimal(str(journal.balance))
-            month = today.replace(day=1)
-            label = self._periods().get(month)
-            factual = tuple(row for row in journal.transactions if row.cells[7] == "Факт")
-            paid = sum(
-                (
-                    row.exact_amount or Decimal(str(row.cells[3]))
-                    for row in factual
-                    if row.date <= today
-                    and row.cells[1:3] == ("Аренда", "Расход")
-                    and row.cells[5] == label
-                    and row.cells[6] == "Регулярные платежи"
-                ),
-                Decimal(0),
-            )
-            remaining = max(Decimal(0), RENT - paid)
-            covered = paid >= RENT or balance >= remaining
-            if not monthly and not manual and today.day >= 9 and (covered or label is None):
+            if manual_actor_id is None:
+                if self._store.group_publication_exists(self._chat_id, slot):
+                    return False
+                facts = await asyncio.to_thread(self._budget.scheduled, today, monthly=monthly)
+            else:
+                facts = await asyncio.to_thread(
+                    self._budget.manual, today, actor_id=manual_actor_id
+                )
+            if (
+                not monthly
+                and manual_actor_id is None
+                and today.day >= 9
+                and (facts.rent_covered or not facts.has_period_label)
+            ):
                 return False
             body = ""
-            if monthly:
-                movements = [
-                    (row.cells[2], row.exact_amount or Decimal(str(row.cells[3])))
-                    for row in factual
-                    if month <= row.date <= today
-                ]
-                income = sum((amount for kind, amount in movements if kind == "Приход"), Decimal(0))
-                expenses = sum(
-                    (amount for kind, amount in movements if kind == "Расход"), Decimal(0)
-                )
+            if facts.monthly is not None:
                 body = (
-                    f"Отчёт за {month:%m.%Y}\n"
-                    f"Приходы: {money(income)} · расходы: {money(expenses)}\n"
-                    f"Итог месяца: {money(income - expenses)}\n\n"
+                    f"Отчёт за {facts.month:%m.%Y}\n"
+                    f"Приходы: {money(facts.monthly.income)} · "
+                    f"расходы: {money(facts.monthly.expenses)}\n"
+                    f"Итог месяца: {money(facts.monthly.net)}\n\n"
                 )
             urgency = "обычная"
-            if not covered and not monthly:
-                if label is not None and today.day >= 10:
+            if not facts.rent_covered and not monthly:
+                if facts.has_period_label and today.day >= 10:
                     urgency = "критическая, аренду нужно закрыть срочно"
-                elif label is not None and today.day == 9:
+                elif facts.has_period_label and today.day == 9:
                     urgency = "высокая, сегодня последний день до 10-го"
-            include_appeal = not monthly or balance < RENT
+            include_appeal = not monthly or not facts.next_rent_covered
             suffix_at = len(body)
             if include_appeal:
                 context: dict[str, Json] = {
@@ -119,7 +106,7 @@ class Fundraising:
                         self._store.group_context(self._chat_id, "fundraising")
                     ),
                     "monthly_report": monthly,
-                    "rent_covered": covered if not monthly else balance >= RENT,
+                    "rent_covered": facts.next_rent_covered if monthly else facts.rent_covered,
                 }
                 creative = await self._loop.compose_short_reply(
                     Request("Напиши оригинальный призыв поддержать аренду от имени домового."),
@@ -142,8 +129,11 @@ class Fundraising:
                 upcoming = " следующего месяца" if monthly else ""
                 body += creative
                 suffix_at = len(body)
-                body += f"\n\n{heading}На аренду нужно 650 000 ₸ до 10-го числа{upcoming}.\n"
-            footer = f"Текущий баланс спейса: {money(balance)}."
+                body += (
+                    f"\n\n{heading}На аренду нужно {money(facts.rent_target)} "
+                    f"до 10-го числа{upcoming}.\n"
+                )
+            footer = f"Текущий баланс спейса: {money(facts.balance)}."
             if include_appeal and len((body + footer).encode("utf-16-le")) > 6000:
                 suffix = body[suffix_at:]
                 budget = 5998 - len((footer + suffix).encode("utf-16-le"))
@@ -152,7 +142,11 @@ class Fundraising:
             post = body + footer
             message = await send_markdown(bot.send_message, post, self._chat_id)
             self._store.record_group_context(
-                self._chat_id, message.message_id, "assistant", post, None if manual else slot
+                self._chat_id,
+                message.message_id,
+                "assistant",
+                post,
+                slot if manual_actor_id is None else None,
             )
             if include_appeal:
                 self._store.record_group_context(

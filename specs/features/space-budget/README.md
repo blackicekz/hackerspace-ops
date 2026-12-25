@@ -82,7 +82,11 @@ Automatic posts use Asia/Almaty. The report runs from 20:00 and other posts run 
 12:00. The rent target is 650,000 KZT. For automation, rent is covered if the journal
 shows it paid in full or if the current balance covers the unpaid portion. The administrator
 and accountant can also publish an appeal on demand via the Telegram `/fundraise` command.
-Each post includes the current journal balance. The assistant varies the opening and
+The backend checks the manual actor before reading the journal and computes the rent
+coverage, balance and closing-month totals for both entry points. The scheduled job
+owns timing, publication slots, wording and delivery. These operations are not agent
+write tools: the model may supply opening text but may not decide who can publish or
+compute the reported figures. Each post includes the current journal balance. The assistant varies the opening and
 creative form using the last ten appeals. Posts are capped at 3,000 characters.
 
 Group replies use the active reply chain and separately receive up to ten recent messages
