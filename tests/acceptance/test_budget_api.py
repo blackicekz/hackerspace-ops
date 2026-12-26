@@ -590,6 +590,40 @@ class BudgetApiTest(unittest.TestCase):
                 [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
             )
 
+    def test_bound_direct_payment_blocks_route_but_bound_cash_does_not(self) -> None:
+        direct = self.budget.record_assertion(
+            BudgetTurn(1, "bank", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+        )
+        cash = self.budget.record_cash_claim(
+            BudgetTurn(1, "cash", True, local_date=self.payment_date), amount=5_000
+        )
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                BudgetTurn(1, "bank-reply", True, payment_id=direct.payment.id),
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+            )
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                BudgetTurn(1, "bank-reply", True),
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+            )
+        route = self.budget.record_intermediary(
+            BudgetTurn(1, "cash-reply", True, payment_id=cash.payment.id),
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="5000",
+            period=None,
+        )
+        self.assertEqual("cash-reply", route.source_ref)
+        self.assertEqual((direct, cash), self.store.snapshot())
+
     def test_saved_direct_receipt_fingerprint_blocks_and_retires_an_intermediary_source(
         self,
     ) -> None:
@@ -1097,6 +1131,33 @@ class BudgetApiTest(unittest.TestCase):
             ),
         )
         self.assertEqual(saved, self.store.get(saved.payment.id))
+
+    def test_intermediary_replay_records_only_first_available_fingerprint(self) -> None:
+        turn = BudgetTurn(1, "initial-route", True)
+
+        def replay(file: str | None = None) -> str:
+            return self.budget.record_intermediary(
+                turn,
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+                receipt_fingerprint=file,
+            ).id
+
+        route_id = replay()
+        self.assertEqual(route_id, replay("first-file"))
+        self.assertEqual(route_id, replay("later-file"))
+        evidence = ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        self.budget.record_assertion(
+            BudgetTurn(1, "later-copy", True), evidence, fingerprint="later-file"
+        )
+        self.assertEqual(route_id, self.store.get_intermediary(route_id).id)
+        self.budget.record_assertion(
+            BudgetTurn(1, "first-copy", True), evidence, fingerprint="first-file"
+        )
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(route_id)
 
     def test_recognized_file_replaces_an_unlinked_route_from_a_different_source(self) -> None:
         fingerprint = "synthetic-shared-file"

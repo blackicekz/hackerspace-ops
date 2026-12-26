@@ -843,6 +843,49 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((), store.snapshot())
             bot.send_photo.assert_not_awaited()
 
+    async def test_telegram_reply_bound_to_bank_payment_cannot_create_intermediary_route(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            store = SqliteBudgetStore(path)
+            store.accept_provider_notice(201)
+            budget = Budget(
+                store, TestIds(), store, BudgetRoles(202, 203, 204), frozenset({"space"})
+            )
+            saved = budget.record_assertion(
+                BudgetTurn(201, "telegram:201:2", True),
+                ReceiptEvidence(50_000, date(2026, 12, 2), "space"),
+            )
+            store.bind_message("telegram:201:301", saved.payment.id)
+            model = ScriptedModel(
+                Call(
+                    "record_intermediary_transfer",
+                    {
+                        "intermediary_id": 202,
+                        "asset": "KZT",
+                        "reported_amount": "50000",
+                    },
+                    "route-reply",
+                ),
+                Reply("Это прямой перевод."),
+            )
+            runtime = TelegramBudget(
+                budget, store, BudgetLoop(model, BUDGET_TOOLS), TestReceiptReader(), -100123, 202
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            await runtime.handle(private_update(3, "Оформи через посредника", reply_to=301), bot)
+            self.assertIn("payment", model.contexts[0])
+            result = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, result.outcome)
+            self.assertEqual("direct_space_receipt", result.data["reason"])
+            self.assertEqual((saved,), store.snapshot())
+            with closing(sqlite3.connect(path)) as connection:
+                self.assertEqual(
+                    [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+                )
+
     async def test_configured_expense_recorder_can_finish_receipt_after_clarifying(self) -> None:
         with TemporaryDirectory() as directory:
             env = {

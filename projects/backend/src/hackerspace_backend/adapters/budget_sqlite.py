@@ -290,11 +290,19 @@ class SqliteBudgetStore:
             connection.close()
 
     def record_intermediary(
-        self, transfer: IntermediaryTransfer, *, receipt_fingerprint: str | None = None
+        self,
+        transfer: IntermediaryTransfer,
+        *,
+        receipt_fingerprint: str | None = None,
+        bound_payment_id: str | None = None,
     ) -> IntermediaryTransfer:
         with self._connection(write=True) as connection:
             if not self._reconcile_direct_route(
-                connection, transfer.source_ref, transfer.resident_id, receipt_fingerprint
+                connection,
+                transfer.source_ref,
+                transfer.resident_id,
+                receipt_fingerprint,
+                bound_payment_id,
             ):
                 return self._save_intermediary(connection, transfer, receipt_fingerprint)
         # Commit the routing fact even when the caller receives a refusal.
@@ -323,6 +331,7 @@ class SqliteBudgetStore:
         source_ref: str,
         resident_id: int,
         fingerprint: str | None,
+        bound_payment_id: str | None,
     ) -> bool:
         direct_file = connection.execute(
             "SELECT 1 FROM budget_direct_route_fingerprint WHERE fingerprint = ? "
@@ -335,8 +344,9 @@ class SqliteBudgetStore:
             "SELECT 1 FROM budget_direct_route_source WHERE source_ref = ? "
             "UNION ALL SELECT 1 FROM budget_claim_source AS claim "
             "JOIN budget_case AS receipt ON receipt.id = claim.case_id "
-            "WHERE claim.source_ref = ? AND receipt.cash_handover = 0",
-            (source_ref, source_ref),
+            "WHERE claim.source_ref = ? AND receipt.cash_handover = 0 "
+            "UNION ALL SELECT 1 FROM budget_case WHERE id = ? AND cash_handover = 0",
+            (source_ref, source_ref, bound_payment_id),
         ).fetchone()
         if direct_file is None and direct_source is None:
             return False

@@ -128,7 +128,11 @@ class BudgetRepository(Protocol):
     def contribution_history(self, resident_id: str) -> dict[date, int]: ...
 
     def record_intermediary(
-        self, transfer: IntermediaryTransfer, *, receipt_fingerprint: str | None = None
+        self,
+        transfer: IntermediaryTransfer,
+        *,
+        receipt_fingerprint: str | None = None,
+        bound_payment_id: str | None = None,
     ) -> IntermediaryTransfer: ...
 
     def remember_direct_route(
@@ -277,6 +281,7 @@ class Budget:
                 period,
             ),
             receipt_fingerprint=receipt_fingerprint,
+            bound_payment_id=turn.payment_id,
         )
 
     def record_cash_claim(
