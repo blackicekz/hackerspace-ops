@@ -658,6 +658,57 @@ class BudgetApiTest(unittest.TestCase):
             )
         self.assertEqual((), self.store.snapshot())
 
+    def test_forbidden_receipt_actions_still_retain_trusted_file_routing_evidence(self) -> None:
+        route = self.budget.record_intermediary(
+            BudgetTurn(1, "unrelated-intermediary-report", True),
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="50000",
+            period=None,
+        )
+        evidence = ReceiptEvidence(
+            50_000, self.payment_date, "space-recipient", payer_label="Synthetic Payer"
+        )
+        actor = BudgetTurn(9, "recognised-direct-file", True)
+        for tool in ("link", "confirm", "intermediary"):
+            with self.subTest(tool=tool):
+                fingerprint = f"synthetic-file-{tool}"
+                with self.assertRaises(PermissionError):
+                    if tool == "link":
+                        self.budget.record_assertion(
+                            actor, evidence, route_id=route.id, fingerprint=fingerprint
+                        )
+                    elif tool == "confirm":
+                        self.budget.record_known_receipt(actor, evidence, fingerprint=fingerprint)
+                    else:
+                        self.budget.record_intermediary(
+                            BudgetTurn(9, "nonresident-attempt", False),
+                            intermediary_id=8,
+                            asset="KZT",
+                            reported_amount="50000",
+                            period=None,
+                            receipt_recipient_ref="space-recipient",
+                            receipt_fingerprint=fingerprint,
+                        )
+                with self.assertRaises(DirectSpaceReceipt):
+                    self.budget.record_intermediary(
+                        BudgetTurn(1, f"opaque-reupload-{tool}", True),
+                        intermediary_id=8,
+                        asset="KZT",
+                        reported_amount="50000",
+                        period=None,
+                        receipt_fingerprint=fingerprint,
+                    )
+                self.assertEqual((), self.store.snapshot())
+                self.assertEqual(route, self.store.get_intermediary(route.id))
+        # Verified routing facts about other files did not grant or revoke onward-link permission.
+        accepted = self.budget.record_assertion(
+            BudgetTurn(8, "genuine-onward-receipt", True),
+            evidence,
+            route_id=route.id,
+        )
+        self.assertEqual((accepted,), self.store.snapshot())
+
     def test_conflicting_direct_claim_retains_routing_evidence_without_saving_payment(self) -> None:
         fingerprint = "direct-file-previously-opaque"
         route = self.budget.record_intermediary(

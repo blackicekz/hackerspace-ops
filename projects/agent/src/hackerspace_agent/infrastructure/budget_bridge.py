@@ -469,7 +469,7 @@ class BudgetBridge:
                 case "record_claim":
                     case = self._budget.record_assertion(
                         self._turn,
-                        _receipt_evidence(data, self._attachment, "paid_on"),
+                        self._claim_evidence(data, "paid_on"),
                         route_id=_text(data, "route_id"),
                         fingerprint=self._attachment_fingerprint,
                     )
@@ -520,7 +520,7 @@ class BudgetBridge:
                 case "record_known_receipt":
                     case = self._budget.record_known_receipt(
                         self._turn,
-                        _receipt_evidence(data, self._attachment, "received_on"),
+                        self._claim_evidence(data, "received_on"),
                         fingerprint=self._attachment_fingerprint,
                     )
                     self._turn = replace(self._turn, payment_id=case.payment.id)
@@ -686,6 +686,18 @@ class BudgetBridge:
                 ),
             )
         return ToolResult(Outcome.OK, _view(case))
+
+    def _claim_evidence(self, data: dict[str, Json], date_key: str) -> ReceiptEvidence:
+        try:
+            return _receipt_evidence(data, self._attachment, date_key)
+        except ValueError:
+            if self._attachment is not None:
+                self._budget.observe_direct_attachment(
+                    self._turn,
+                    _attachment_recipient(self._attachment),
+                    self._attachment_fingerprint,
+                )
+            raise
 
     def _contribution_source(self, data: dict[str, Json]) -> ContributionSource:
         payment_id = _text(data, "payment_id") or self.payment_id

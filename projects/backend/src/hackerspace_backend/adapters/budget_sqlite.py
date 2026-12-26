@@ -301,10 +301,21 @@ class SqliteBudgetStore:
         raise DirectSpaceReceipt("the source or attachment identifies a direct receipt")
 
     def remember_direct_route(
-        self, source_ref: str, resident_id: int, fingerprint: str | None
+        self,
+        source_ref: str,
+        resident_id: int,
+        fingerprint: str | None,
+        *,
+        retire_provisional: bool = True,
     ) -> None:
         with self._connection(write=True) as connection:
-            self._retain_direct_routing_evidence(connection, source_ref, resident_id, fingerprint)
+            self._retain_direct_routing_evidence(
+                connection,
+                source_ref,
+                resident_id,
+                fingerprint,
+                retire_provisional=retire_provisional,
+            )
 
     def _reconcile_direct_route(
         self,
