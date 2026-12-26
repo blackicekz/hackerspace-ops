@@ -29,7 +29,10 @@ REPORT_TOOL = Tool(
     "Without purpose or purposes, resident reports count only credited Взнос rows. "
     "Other groupings do not apply a default category filter. "
     "For donations by a handle, use group=resident and purpose=Донат. Pass purposes to combine "
-    "multiple incoming categories and receive a breakdown for each resident. "
+    "multiple incoming categories. The breakdown contains only matching resident/category pairs; "
+    "unmatched requested residents have zero totals in groups only. "
+    "On target_month, unknown_period_rows counts otherwise eligible rows excluded because "
+    "their target month cannot be mapped; no individual rows are returned. "
     "For the highest credited contributors use resident with top=3 or top=5 "
     "and omit residents. Pass chart_measure only if the user asks for a chart.",
     {

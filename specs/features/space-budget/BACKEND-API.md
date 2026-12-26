@@ -161,14 +161,18 @@ by the resident credited in the journal, including contribution reversals. Set `
 donations for the same period separately. Named comparisons accept `Взнос`, `Донат`,
 `Спонсор` and `D&D`. Use `purposes` instead of `purpose` for combined
 totals and the `by_resident_purpose` breakdown. Date axis, range and status apply to
-every category.
-The result includes a zero group for each requested handle without matching rows.
+every category. With multiple distinct categories, the breakdown contains only
+resident/category pairs with matching rows, not the full cross-product. The `groups`
+list still includes a zero aggregate for each explicitly requested handle without matches.
 Use `target_month` to report credit for the month it applies to.
 Expense-article grouping uses expense rows and groups unrecognized article
 labels under their journal purpose.
 
-The result contains totals, group breakdowns, transaction counts and any
-rows with unmapped target periods. Monetary values are returned in integer
+The result contains totals, group breakdowns and transaction counts, not individual rows.
+On `target_month`, `unknown_period_rows` counts rows that pass the non-date filters
+but have no resolvable target month. The report cannot place those rows in the requested
+range, so it excludes them from totals, groups, breakdowns and charts. The count is zero
+on `paid_on`, where target-period labels are not used. Monetary values are returned in integer
 tiyn and as formatted KZT strings. Optional `chart_measure` accepts
 `income_expense`, `income`, `expense`, `net` or `count`. Telegram can attach
 one chart per reply. The report tool checks a common limit of 370 groups before

@@ -132,6 +132,121 @@ class JournalReportTest(unittest.IsolatedAsyncioTestCase):
                     [group["label"] for group in groups if isinstance(group, dict)],
                 )
 
+    async def test_resident_breakdown_is_sparse_and_unknown_target_periods_are_counted_only(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as tmp:
+            sheet = json.dumps(
+                {
+                    "values": [
+                        [
+                            "28.11.2026",
+                            "@test_resident",
+                            "Приход",
+                            1000,
+                            1000,
+                            "21Ноябрь",
+                            "Взнос",
+                            "Факт",
+                            "",
+                        ],
+                        [
+                            "28.11.2026",
+                            "@test_resident",
+                            "Приход",
+                            500,
+                            500,
+                            "unmapped",
+                            "Донат",
+                            "Факт",
+                            "",
+                        ],
+                        [
+                            "28.11.2026",
+                            "@test_resident",
+                            "Приход",
+                            150,
+                            150,
+                            "unmapped",
+                            "D&D",
+                            "Факт",
+                            "",
+                        ],
+                        [
+                            "28.11.2026",
+                            "@unrequested",
+                            "Приход",
+                            100,
+                            100,
+                            "unmapped",
+                            "Донат",
+                            "Факт",
+                            "",
+                        ],
+                        ["", "Текущий баланс", "", 1750],
+                    ]
+                }
+            )
+            budget, _ = _budget(Path(tmp) / "budget.sqlite", sheet)
+            for axis, unknown, matches in (
+                ("target_month", 1, {"Взнос": 100_000}),
+                ("paid_on", 0, {"Взнос": 100_000, "Донат": 50_000}),
+            ):
+                with self.subTest(axis=axis):
+                    call = Call(
+                        "report_journal",
+                        {
+                            "start": "2026-11-01",
+                            "end": "2026-12-01",
+                            "axis": axis,
+                            "group": "resident",
+                            "residents": ["@test_resident", "@no_matches"],
+                            "purposes": ["Взнос", "Донат"],
+                        },
+                        "report",
+                    )
+                    result = (
+                        await BudgetAnalytics()
+                        .new_turn()
+                        .execute(
+                            budget,
+                            BudgetTurn(201, "resident-breakdown", True),
+                            call,
+                        )
+                    )
+                    self.assertEqual(Outcome.OK, result.outcome)
+                    self.assertEqual(unknown, result.data["unknown_period_rows"])
+                    self.assertNotIn("rows", result.data)
+                    totals, groups, pairs = (
+                        result.data[key] for key in ("totals", "groups", "by_resident_purpose")
+                    )
+                    assert (
+                        isinstance(totals, dict)
+                        and isinstance(groups, list)
+                        and isinstance(pairs, list)
+                    )
+                    self.assertEqual(len(matches), totals["count"])
+                    self.assertEqual(sum(matches.values()), totals["income_minor"])
+                    self.assertEqual(
+                        {"@no_matches": 0, "@test_resident": sum(matches.values())},
+                        {
+                            row["label"]: row["income_minor"]
+                            for row in groups
+                            if isinstance(row, dict)
+                        },
+                    )
+                    self.assertEqual(
+                        {
+                            ("@test_resident", purpose): amount
+                            for purpose, amount in matches.items()
+                        },
+                        {
+                            (row["label"], row["purpose"]): row["income_minor"]
+                            for row in pairs
+                            if isinstance(row, dict)
+                        },
+                    )
+
     async def test_resident_report_defaults_to_contributions_not_donations(self) -> None:
         with TemporaryDirectory() as tmp:
             sheet = json.dumps(
