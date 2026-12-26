@@ -104,6 +104,9 @@ CREATE TABLE IF NOT EXISTS budget_receipt_fingerprint (
     fingerprint TEXT PRIMARY KEY,
     case_id TEXT NOT NULL REFERENCES budget_case(id)
 );
+CREATE TABLE IF NOT EXISTS budget_direct_route_source (
+    source_ref TEXT PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS budget_claim_source (
     source_ref TEXT PRIMARY KEY,
     case_id TEXT NOT NULL REFERENCES budget_case(id)
@@ -277,36 +280,54 @@ class SqliteBudgetStore:
     ) -> IntermediaryTransfer:
         with self._connection(write=True) as connection:
             direct_receipt = connection.execute(
-                "SELECT 1 FROM budget_case WHERE cash_handover = 0 AND id IN ("
+                "SELECT 1 FROM budget_direct_route_source WHERE source_ref = ? "
+                "UNION ALL SELECT 1 FROM budget_case WHERE cash_handover = 0 AND id IN ("
                 "SELECT case_id FROM budget_claim_source WHERE source_ref = ? "
                 "UNION SELECT case_id FROM budget_receipt_fingerprint WHERE fingerprint = ?)",
-                (transfer.source_ref, receipt_fingerprint),
+                (transfer.source_ref, transfer.source_ref, receipt_fingerprint),
             ).fetchone()
-            if direct_receipt is not None:
-                raise DirectSpaceReceipt("the source or attachment identifies a direct receipt")
+            if direct_receipt is None:
+                return self._save_intermediary(connection, transfer, receipt_fingerprint)
             connection.execute(
-                "INSERT INTO budget_intermediary VALUES (?, ?, ?, ?, ?, ?, ?, NULL) "
-                "ON CONFLICT (source_ref) DO NOTHING",
-                (
-                    transfer.id,
-                    transfer.source_ref,
-                    transfer.resident_id,
-                    transfer.intermediary_id,
-                    transfer.asset,
-                    transfer.reported_amount,
-                    transfer.period.isoformat() if transfer.period else None,
-                ),
+                "INSERT OR IGNORE INTO budget_direct_route_source VALUES (?)",
+                (transfer.source_ref,),
             )
-            row = connection.execute(
-                "SELECT id FROM budget_intermediary WHERE source_ref = ?", (transfer.source_ref,)
-            ).fetchone()
-            route_id = str(row[0])
-            if receipt_fingerprint is not None:
-                connection.execute(
-                    "INSERT OR IGNORE INTO budget_intermediary_attachment VALUES (?, ?)",
-                    (route_id, receipt_fingerprint),
-                )
-            return self._read_intermediary(connection, route_id)
+            connection.execute(
+                "DELETE FROM budget_intermediary WHERE source_ref = ? "
+                "AND resident_id = ? AND case_id IS NULL",
+                (transfer.source_ref, transfer.resident_id),
+            )
+        # Commit the routing fact even when the caller receives a refusal.
+        raise DirectSpaceReceipt("the source or attachment identifies a direct receipt")
+
+    def _save_intermediary(
+        self,
+        connection: sqlite3.Connection,
+        transfer: IntermediaryTransfer,
+        fingerprint: str | None,
+    ) -> IntermediaryTransfer:
+        connection.execute(
+            "INSERT INTO budget_intermediary VALUES (?, ?, ?, ?, ?, ?, ?, NULL) "
+            "ON CONFLICT (source_ref) DO NOTHING",
+            (
+                transfer.id,
+                transfer.source_ref,
+                transfer.resident_id,
+                transfer.intermediary_id,
+                transfer.asset,
+                transfer.reported_amount,
+                transfer.period.isoformat() if transfer.period else None,
+            ),
+        )
+        (route_id,) = connection.execute(
+            "SELECT id FROM budget_intermediary WHERE source_ref = ?", (transfer.source_ref,)
+        ).fetchone()
+        if fingerprint is not None:
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_intermediary_attachment VALUES (?, ?)",
+                (route_id, fingerprint),
+            )
+        return self._read_intermediary(connection, str(route_id))
 
     def get_intermediary(self, transfer_id: str) -> IntermediaryTransfer:
         with self._connection() as connection:
@@ -343,15 +364,20 @@ class SqliteBudgetStore:
         fingerprint: str | None,
     ) -> None:
         routes = connection.execute(
-            "SELECT id, resident_id, case_id FROM budget_intermediary WHERE source_ref = ? "
-            "OR id IN (SELECT route_id FROM budget_intermediary_attachment WHERE fingerprint = ?)",
+            "SELECT id, resident_id, case_id, source_ref FROM budget_intermediary "
+            "WHERE source_ref = ? OR id IN "
+            "(SELECT route_id FROM budget_intermediary_attachment WHERE fingerprint = ?)",
             (source, fingerprint),
         ).fetchall()
         if any(
             owner != submitter or linked_receipt is not None or route_id == onward_route_id
-            for route_id, owner, linked_receipt in routes
+            for route_id, owner, linked_receipt, _ in routes
         ):
             raise ValueError("existing intermediary route requires manual reconciliation")
+        connection.executemany(
+            "INSERT OR IGNORE INTO budget_direct_route_source VALUES (?)",
+            ((route[3],) for route in routes),
+        )
         connection.executemany(
             "DELETE FROM budget_intermediary WHERE id = ?", ((route[0],) for route in routes)
         )

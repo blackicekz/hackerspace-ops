@@ -321,6 +321,8 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                 Reply("Прямая квитанция."),
                 route("retry"),
                 Reply("Это прямая квитанция."),
+                route("download-failed"),
+                Reply("Источник уже известен."),
             )
             runtime = TelegramBudget(
                 budget, store, BudgetLoop(model, BUDGET_TOOLS), reader, -100123, 202
@@ -352,6 +354,13 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             retry = model.received_exchanges[5][-1].result
             self.assertEqual(Outcome.CLARIFY, retry.outcome)
             self.assertEqual("direct_space_receipt", retry.data["reason"])
+            bot.get_file.side_effect = TelegramError("synthetic attachment download failure")
+            await upload(3)
+            failed_download = model.received_exchanges[7][-1].result
+            self.assertEqual(Outcome.CLARIFY, failed_download.outcome)
+            self.assertEqual("direct_space_receipt", failed_download.data["reason"])
+            self.assertEqual(3, reader.extract.await_count)
+            self.assertIsNone(store.payment_for_message("telegram:201:3"))
             self.assertEqual((saved,), store.snapshot())
 
     async def test_configured_expense_recorder_can_finish_receipt_after_clarifying(self) -> None:

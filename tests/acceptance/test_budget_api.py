@@ -524,7 +524,17 @@ class BudgetApiTest(unittest.TestCase):
                 [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
             )
 
-    def test_saved_direct_receipt_fingerprint_blocks_a_new_intermediary_source(self) -> None:
+    def test_saved_direct_receipt_fingerprint_blocks_and_retires_an_intermediary_source(
+        self,
+    ) -> None:
+        forwarded = BudgetTurn(1, "forwarded-file", True)
+        unknown = self.budget.record_intermediary(
+            forwarded,
+            intermediary_id=2,
+            asset="KZT",
+            reported_amount="50000",
+            period=None,
+        )
         saved = self.budget.record_assertion(
             BudgetTurn(1, "first-file", True),
             ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
@@ -532,12 +542,22 @@ class BudgetApiTest(unittest.TestCase):
         )
         with self.assertRaises(DirectSpaceReceipt):
             self.budget.record_intermediary(
-                BudgetTurn(1, "forwarded-file", True),
+                forwarded,
                 intermediary_id=2,
                 asset="KZT",
                 reported_amount="50000",
                 period=None,
                 receipt_fingerprint="trusted-synthetic-fingerprint",
+            )
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(unknown.id)
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                forwarded,
+                intermediary_id=2,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
             )
         self.assertEqual((saved,), self.store.snapshot())
         with closing(sqlite3.connect(self.path)) as connection:
@@ -573,6 +593,46 @@ class BudgetApiTest(unittest.TestCase):
                 reported_amount="50000",
                 period=None,
                 receipt_fingerprint=fingerprint,
+            )
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                opaque,
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+            )
+        self.assertEqual((saved,), self.store.snapshot())
+
+    def test_same_source_known_receipt_can_bind_a_file_without_confirming_the_claim(self) -> None:
+        direct = BudgetTurn(2, "direct-before-file", True)
+        opaque = BudgetTurn(2, "unknown-file", True)
+        evidence = ReceiptEvidence(
+            50_000, self.payment_date, "space-recipient", payer_label="Synthetic Payer"
+        )
+        saved = self.budget.record_assertion(direct, evidence)
+        route = self.budget.record_intermediary(
+            opaque,
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="50000",
+            period=None,
+            receipt_fingerprint="same-synthetic-file",
+        )
+        replay = self.budget.record_known_receipt(
+            direct, evidence, fingerprint="same-synthetic-file"
+        )
+        self.assertEqual(saved, replay)
+        self.assertEqual(ReceiptStatus.CLAIMED, replay.payment.decision.status)
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(route.id)
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                opaque,
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
             )
         self.assertEqual((saved,), self.store.snapshot())
 
