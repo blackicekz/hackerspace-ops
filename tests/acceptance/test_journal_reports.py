@@ -132,6 +132,67 @@ class JournalReportTest(unittest.IsolatedAsyncioTestCase):
                     [group["label"] for group in groups if isinstance(group, dict)],
                 )
 
+    async def test_resident_report_defaults_to_contributions_not_donations(self) -> None:
+        with TemporaryDirectory() as tmp:
+            sheet = json.dumps(
+                {
+                    "values": [
+                        [
+                            "01.12.2026",
+                            "@test_resident",
+                            "Приход",
+                            1000,
+                            1000,
+                            "",
+                            "Взнос",
+                            "Факт",
+                            "",
+                        ],
+                        [
+                            "01.12.2026",
+                            "@test_resident",
+                            "Приход",
+                            500,
+                            500,
+                            "",
+                            "Донат",
+                            "Факт",
+                            "",
+                        ],
+                        ["", "Текущий баланс", "", 1500],
+                    ]
+                }
+            )
+            budget, _ = _budget(Path(tmp) / "budget.sqlite", sheet)
+            common: dict[str, Json] = {
+                "start": "2026-12-01",
+                "end": "2027-01-01",
+                "axis": "paid_on",
+            }
+            named: dict[str, Json] = {"group": "resident", "residents": ["@test_resident"]}
+            examples: tuple[tuple[dict[str, Json], int, list[str]], ...] = (
+                ({}, 150_000, []),
+                (named, 100_000, ["Взнос"]),
+                ({"group": "resident", "top": 3}, 100_000, ["Взнос"]),
+                ({**named, "purposes": ["Взнос", "Донат"]}, 150_000, ["Взнос", "Донат"]),
+            )
+            for filters, income, purposes in examples:
+                with self.subTest(filters=filters):
+                    result = (
+                        await BudgetAnalytics()
+                        .new_turn()
+                        .execute(
+                            budget,
+                            BudgetTurn(201, "resident-default", True),
+                            Call("report_journal", {**common, **filters}, "report"),
+                        )
+                    )
+                    self.assertEqual(Outcome.OK, result.outcome)
+                    totals = result.data["totals"]
+                    assert isinstance(totals, dict)
+                    self.assertEqual(income, totals["income_minor"])
+                    self.assertEqual(purposes, result.data["purposes"])
+
     async def test_reports_credited_contributions_by_requested_handle(self) -> None:
         with TemporaryDirectory() as tmp:
             sheet = _SHEET.replace('"Resident"', '"@Evgenius123"').replace(

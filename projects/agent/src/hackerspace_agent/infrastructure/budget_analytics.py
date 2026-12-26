@@ -26,6 +26,8 @@ REPORT_TOOL = Tool(
     "end exclusive. paid_on is the actual journal date; target_month requires whole months. "
     "Use purpose for the exact journal category, expense_article to group expenses by article, "
     "or resident with residents=[@handle, ...] to compare credited contributions. "
+    "Without purpose or purposes, resident reports count only credited Взнос rows. "
+    "Other groupings do not apply a default category filter. "
     "For donations by a handle, use group=resident and purpose=Донат. Pass purposes to combine "
     "multiple incoming categories and receive a breakdown for each resident. "
     "For the highest credited contributors use resident with top=3 or top=5 "

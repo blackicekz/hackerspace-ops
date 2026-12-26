@@ -149,10 +149,13 @@ names are grouped by normalized spelling, without assuming identity across alias
 With `HACKERSPACE_BUDGET_ANALYTICS_ENABLED=1`, `report_journal` is available to
 the same audiences as the journal. Pass `start` and exclusive `end` as ISO
 dates, and choose `paid_on` or `target_month`. Target-month boundaries must
-be the first day of a month. The default status is `Факт`. Omit `purpose` for
-unfiltered totals; an explicitly empty value is invalid and must not read the journal,
-even when `purposes` is also provided. Reports accept a purpose and a grouping of `total`, `month`, `purpose`, `expense_article` or `resident`.
-For `resident`, supply up to 20 explicit Telegram handles in `residents`.
+be the first day of a month. The default status is `Факт`. Reports accept a category
+filter and a grouping of `total`, `month`, `purpose`, `expense_article` or `resident`.
+Without `purpose`, non-resident groupings apply no category filter (other grouping rules
+still apply). For `group=resident`, omitting both `purpose` and `purposes` selects only
+credited `Взнос` entries, for named residents or a ranking. An explicitly empty `purpose`
+is invalid before journal I/O, even when `purposes` is provided. For a named comparison,
+supply up to 20 explicit Telegram handles in `residents`.
 This grouping matches handles case-insensitively and totals contribution rows
 by the resident credited in the journal, including contribution reversals. Set `purpose=Донат` with explicit handles to total
 donations for the same period separately. Named comparisons accept `Взнос`, `Донат`,
