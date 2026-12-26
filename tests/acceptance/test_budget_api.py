@@ -616,6 +616,19 @@ class BudgetApiTest(unittest.TestCase):
                     self.assertEqual(turn.source_ref, route(turn))
         self.assertEqual((saved,), self.store.snapshot())
 
+    def test_pending_payment_hint_does_not_mark_an_independent_route_as_direct(self) -> None:
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "bank", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+        )
+        hint = self.store.unambiguous_claim_for_actor(1)
+        self.assertEqual(claim.payment.id, hint)
+        contextual = BudgetTurn(1, "new-transfer", True, payment_id=hint, payment_is_hint=True)
+        self.budget.observe_direct_attachment(contextual, None, None)
+        first = self._route(contextual)
+        self.assertEqual(first, self._route(BudgetTurn(1, "new-transfer", True)))
+        self.assertEqual((claim,), self.store.snapshot())
+
     def test_bound_direct_payment_blocks_route_but_bound_cash_does_not(self) -> None:
         direct = self.budget.record_assertion(
             BudgetTurn(1, "bank", True),

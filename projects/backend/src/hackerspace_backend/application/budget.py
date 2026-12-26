@@ -44,6 +44,12 @@ class BudgetTurn:
     payment_id: str | None = None
     local_date: date | None = None
     actor_label: str | None = None
+    payment_is_hint: bool = False
+
+    @property
+    def bound_payment_id(self) -> str | None:
+        """A pending-case suggestion is not evidence about this message's transfer."""
+        return None if self.payment_is_hint else self.payment_id
 
 
 @dataclass(frozen=True)
@@ -249,9 +255,9 @@ class Budget:
             self._repository.remember_direct_route(
                 turn.source_ref, turn.actor_id, fingerprint, retire_provisional=False
             )
-        elif fingerprint is not None or turn.payment_id is not None:
+        elif fingerprint is not None or turn.bound_payment_id is not None:
             self._repository.remember_known_direct_source(
-                turn.source_ref, turn.actor_id, fingerprint, turn.payment_id
+                turn.source_ref, turn.actor_id, fingerprint, turn.bound_payment_id
             )
 
     def record_intermediary(
@@ -293,7 +299,7 @@ class Budget:
                 period,
             ),
             receipt_fingerprint=receipt_fingerprint,
-            bound_payment_id=turn.payment_id,
+            bound_payment_id=turn.bound_payment_id,
         )
 
     def record_cash_claim(

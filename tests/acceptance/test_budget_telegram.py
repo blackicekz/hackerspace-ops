@@ -662,6 +662,55 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((), store.snapshot())
             bot.send_photo.assert_not_awaited()
 
+    async def test_pending_bank_hint_does_not_block_or_bind_a_new_telegram_route(self) -> None:
+        with TemporaryDirectory() as directory:
+            store, budget = _routing_fixture(Path(directory) / "budget.sqlite")
+            saved = budget.record_assertion(
+                BudgetTurn(201, "telegram:201:2", True),
+                ReceiptEvidence(50_000, date(2026, 12, 2), "space"),
+            )
+            store.bind_message("telegram:201:301", saved.payment.id)
+            model = ScriptedModel(
+                _routing_call("new-route"),
+                Reply("Маршрут записан."),
+                _routing_call("same-source-retry"),
+                Reply("Маршрут уже записан."),
+                _routing_call("bank-reply"),
+                Reply("Это прямой перевод."),
+                Call(
+                    "record_allocation",
+                    {"lines": [{"purpose": "donation", "amount": 50_000}]},
+                    "allocate",
+                ),
+                Reply("Назначение записано."),
+            )
+            runtime = _routing_runtime(budget, store, model, TestReceiptReader())
+            bot = _routing_bot()
+            bot.send_message.return_value.message_id = 302
+            attempts = []
+            for _ in range(2):
+                await runtime.handle(private_update(3, "Другой перевод через посредника"), bot)
+                self.assertIn("payment", model.contexts[-1])
+                result = model.received_exchanges[-1][-1].result
+                self.assertEqual(Outcome.OK, result.outcome)
+                self.assertEqual("awaiting_space_transfer", result.data["status"])
+                attempts.append(result.data["route_id"])
+                self.assertIsNone(store.payment_for_message("telegram:201:3"))
+                self.assertIsNone(store.payment_for_message("telegram:201:103"))
+            self.assertEqual(attempts[0], attempts[1])
+            await runtime.handle(private_update(4, "Оформи через посредника", reply_to=301), bot)
+            self.assertEqual(
+                "direct_space_receipt", model.received_exchanges[-1][-1].result.data["reason"]
+            )
+            self.assertEqual((saved,), store.snapshot())
+            await runtime.handle(private_update(5, "Запиши старый платёж как донат"), bot)
+            self.assertEqual(Outcome.OK, model.received_exchanges[-1][-1].result.outcome)
+            self.assertEqual(saved.payment.id, store.payment_for_message("telegram:201:5"))
+            self.assertEqual(saved.payment.id, store.payment_for_message("telegram:201:105"))
+            self.assertEqual(
+                Purpose.DONATION, store.get(saved.payment.id).payment.candidate[0].purpose
+            )
+
     async def test_telegram_reply_bound_to_bank_payment_cannot_create_intermediary_route(
         self,
     ) -> None:

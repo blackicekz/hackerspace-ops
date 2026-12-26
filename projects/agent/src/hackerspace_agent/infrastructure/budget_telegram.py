@@ -498,8 +498,10 @@ class TelegramBudget:
             target = self._store.payment_for_message(
                 _reference(message.chat_id, message.reply_to_message.message_id)
             )
+        payment_is_hint = False
         if target is None and message.reply_to_message is None and message.text:
             target = self._store.unambiguous_claim_for_actor(sender.id)
+            payment_is_hint = target is not None
         async with _typing(bot, message.chat_id):
             try:
                 receipt, fingerprint, receipt_media = await self._extract(message, bot)
@@ -534,6 +536,7 @@ class TelegramBudget:
                     target,
                     local_date,
                     f"@{username}" if username else sender.full_name,
+                    payment_is_hint=payment_is_hint,
                 ),
                 analytics=analytics,
                 attachment=receipt,
@@ -545,14 +548,15 @@ class TelegramBudget:
                 ),
             )
             result = await self._loop.run(Request(text, receipt, history), bridge)
-        if bridge.payment_id is not None:
-            self._store.bind_message(source, bridge.payment_id)
+        payment_id = bridge.bound_payment_id
+        if payment_id is not None:
+            self._store.bind_message(source, payment_id)
             if receipt_media is not None and any(
                 exchange.call.name == "record_claim" and exchange.result.outcome is Outcome.OK
                 for exchange in result.exchanges
             ):
-                self._store.bind_receipt_media(bridge.payment_id, *receipt_media)
-            trace("telegram.payment_bound", payment=bridge.payment_id)
+                self._store.bind_receipt_media(payment_id, *receipt_media)
+            trace("telegram.payment_bound", payment=payment_id)
         await self.deliver_notifications(bot)
         reply_body = result.reply
         has_receipt_update = False
@@ -621,13 +625,13 @@ class TelegramBudget:
                     chunk,
                     contribution_month=contribution_month,
                 )
-                if bridge.payment_id is not None:
+                if payment_id is not None:
                     self._store.bind_message(
-                        _reference(reply.chat_id, reply.message_id), bridge.payment_id
+                        _reference(reply.chat_id, reply.message_id), payment_id
                     )
         trace("telegram.reply_delivered", outcome=result.inability or "replied")
         if (
-            bridge.payment_id is not None
+            payment_id is not None
             and sender.id != self._accountant_id
             and any(
                 exchange.call.name in {"record_claim", "record_cash_claim", "record_allocation"}
@@ -635,7 +639,7 @@ class TelegramBudget:
                 for exchange in result.exchanges
             )
         ):
-            await self._send_accountant_card(bot, bridge.payment_id)
+            await self._send_accountant_card(bot, payment_id)
 
     async def _send_accountant_card(self, bot: Bot, payment_id: str) -> None:
         case = self._store.get(payment_id)

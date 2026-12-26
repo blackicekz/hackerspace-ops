@@ -377,6 +377,10 @@ class BudgetBridge:
     def payment_id(self) -> str | None:
         return self._turn.payment_id
 
+    @property
+    def bound_payment_id(self) -> str | None:
+        return self._turn.bound_payment_id
+
     def _receipt_destination(self) -> str:
         recipient = _attachment_recipient(self._attachment) if self._attachment else None
         if recipient is None:
@@ -485,7 +489,6 @@ class BudgetBridge:
                         route_id=_text(data, "route_id"),
                         fingerprint=self._attachment_fingerprint,
                     )
-                    self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "record_cash_claim":
                     if self._attachment is not None:
                         raise ValueError("record cash handover from a text statement")
@@ -495,7 +498,6 @@ class BudgetBridge:
                         amount=_amount(data),
                         paid_on=date.fromisoformat(paid_on) if paid_on else None,
                     )
-                    self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "record_intermediary_transfer":
                     period = _text(data, "period")
                     transfer = self._budget.record_intermediary(
@@ -535,11 +537,9 @@ class BudgetBridge:
                         _receipt_evidence(data, self._attachment, "received_on"),
                         fingerprint=self._attachment_fingerprint,
                     )
-                    self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "select_payment":
                     payment_id = _required_text(data, "payment_id")
                     case = self._budget.select_accountant_case(self._turn, payment_id)
-                    self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "confirm_receipt":
                     case = self._budget.record_receipt_decision(
                         self._turn,
@@ -697,6 +697,7 @@ class BudgetBridge:
                     else None
                 ),
             )
+        self._turn = replace(self._turn, payment_id=case.payment.id, payment_is_hint=False)
         return ToolResult(Outcome.OK, _view(case))
 
     def _contribution_source(self, data: dict[str, Json]) -> ContributionSource:
