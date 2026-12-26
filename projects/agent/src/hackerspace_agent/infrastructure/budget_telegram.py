@@ -609,10 +609,8 @@ class TelegramBudget:
                 caption,
                 contribution_month=contribution_month,
             )
-            if bridge.payment_id is not None:
-                self._store.bind_message(
-                    _reference(reply.chat_id, reply.message_id), bridge.payment_id
-                )
+            if payment_id is not None:
+                self._store.bind_message(_reference(reply.chat_id, reply.message_id), payment_id)
         else:
             chunk_size = 2000 if len(reply_body) > 3000 else 3000
             for offset in range(0, len(reply_body), chunk_size):
