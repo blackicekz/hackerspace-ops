@@ -206,6 +206,36 @@ class JournalReportTest(unittest.IsolatedAsyncioTestCase):
                         },
                     )
 
+    async def test_failed_chart_still_completes_report_with_totals_only(self) -> None:
+        with TemporaryDirectory() as tmp:
+            budget, store = _budget(Path(tmp) / "budget.sqlite")
+            analytics = BudgetAnalytics().new_turn()
+            resident = BudgetTurn(201, "resident", True)
+            call = Call(
+                "report_journal",
+                {
+                    "start": "2026-11-01",
+                    "end": "2026-12-01",
+                    "axis": "paid_on",
+                    "chart_measure": "income_expense",
+                },
+                "chart",
+            )
+            with patch(
+                "hackerspace_agent.infrastructure.budget_analytics.render_chart",
+                side_effect=OSError("synthetic rendering failure"),
+            ) as render:
+                result = await analytics.execute(budget, resident, call)
+                self.assertEqual(Outcome.OK, result.outcome)
+                self.assertEqual("unavailable", result.data["chart"])
+                self.assertIn("totals", result.data)
+                self.assertIsNone(analytics.photo)
+                retry = await analytics.execute(budget, resident, call)
+                self.assertEqual(Outcome.CLARIFY, retry.outcome)
+                self.assertEqual("use_the_completed_report", retry.data["reason"])
+                render.assert_called_once()
+            self.assertEqual((), store.snapshot())
+
     async def test_month_axes_exact_money_and_access(self) -> None:
         with TemporaryDirectory() as tmp:
             budget, store = _budget(Path(tmp) / "budget.sqlite")
