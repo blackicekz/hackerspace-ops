@@ -37,6 +37,8 @@ def _violation(value: Json, schema: dict[str, Json], path: str = "") -> tuple[st
         and _outside_bounds(value, schema.get("minimum"), schema.get("maximum"))
     ):
         return "invalid_argument", path
+    if isinstance(value, str) and _outside_bounds(len(value), schema.get("minLength"), None):
+        return "invalid_argument", path
     if isinstance(value, dict):
         properties = schema.get("properties")
         if isinstance(properties, dict):

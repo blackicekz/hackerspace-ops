@@ -56,6 +56,71 @@ class BudgetApiTest(unittest.TestCase):
         )
         self.payment_date = date(2026, 12, 2)
 
+    def test_empty_dates_do_not_take_defaults_for_cash_claims_or_intermediary_reports(self) -> None:
+        source = BudgetTurn(1, "cash-claim", True, local_date=self.payment_date)
+        route = BudgetTurn(1, "intermediary-report", True, local_date=self.payment_date)
+        cash_args: dict[str, Json] = {"amount": 50_000}
+        route_args: dict[str, Json] = {
+            "intermediary_id": 8,
+            "asset": "KZT",
+            "reported_amount": "50000",
+        }
+
+        def execute(call: Call, turn: BudgetTurn) -> Outcome:
+            model = ScriptedModel(call, Reply("Проверьте данные."))
+            result = asyncio.run(
+                BudgetLoop(model, BUDGET_TOOLS).run(
+                    Request("Запиши перевод"),
+                    BudgetBridge(self.budget, turn),
+                )
+            )
+            return result.exchanges[0].result.outcome
+
+        for name, args, field, turn in (
+            ("record_cash_claim", cash_args, "paid_on", source),
+            ("record_intermediary_transfer", route_args, "period", route),
+        ):
+            with self.subTest(tool=name):
+                self.assertEqual(
+                    Outcome.CLARIFY, execute(Call(name, {**args, field: ""}, "empty"), turn)
+                )
+                self.assertEqual((), self.store.snapshot())
+                with closing(sqlite3.connect(self.path)) as connection:
+                    self.assertEqual(
+                        [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+                    )
+        self.assertEqual(
+            Outcome.OK, execute(Call("record_cash_claim", cash_args, "omitted-date"), source)
+        )
+        (cash,) = self.store.snapshot()
+        self.assertEqual(self.payment_date, cash.evidence.paid_on)
+        self.assertEqual(
+            Outcome.OK,
+            execute(Call("record_intermediary_transfer", route_args, "omitted-period"), route),
+        )
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                [(None,)], connection.execute("SELECT period FROM budget_intermediary").fetchall()
+            )
+        self.assertEqual((cash,), self.store.snapshot())
+        allocation = BudgetTurn(1, "allocate", True, payment_id=cash.payment.id)
+        line: dict[str, Json] = {"purpose": "donation", "amount": 50_000}
+        self.assertEqual(
+            Outcome.CLARIFY,
+            execute(
+                Call("record_allocation", {"lines": [{**line, "period": ""}]}, "empty-period"),
+                allocation,
+            ),
+        )
+        self.assertEqual((cash,), self.store.snapshot())
+        self.assertEqual(
+            Outcome.OK,
+            execute(
+                Call("record_allocation", {"lines": [line]}, "omitted-period"),
+                allocation,
+            ),
+        )
+
     def test_undeclared_payment_tool_arguments_never_write_financial_state(self) -> None:
         claim = self.budget.record_assertion(
             BudgetTurn(1, "claimed-receipt", True),

@@ -48,12 +48,13 @@ _DECISION_REJECTED = "Решение о поступлении не записа
 _EXPENSE_REJECTED = "Расход не записан. Проверьте дату, сумму, статью и описание расхода."
 
 _TEXT: dict[str, Json] = {"type": "string"}
+_VALUE_TEXT: dict[str, Json] = {"type": "string", "minLength": 1}
 _AMOUNT: dict[str, Json] = {"type": "integer", "minimum": 1}
 _LINE = _schema(
     {
         "purpose": {"type": "string", "enum": ["contribution", "donation"]},
         "amount": _AMOUNT,
-        "period": _TEXT,
+        "period": _VALUE_TEXT,
         "resident_id": _TEXT,
         "tariff_version_id": _TEXT,
         "comment": _TEXT,
@@ -61,7 +62,7 @@ _LINE = _schema(
     ["purpose", "amount"],
 )
 _SOURCE_FIELDS: dict[str, Json] = {
-    "payment_id": _TEXT,
+    "payment_id": _VALUE_TEXT,
     "position": {"type": "integer", "minimum": 0},
 }
 _REFUND_LINE = _schema({**_SOURCE_FIELDS, "amount": _AMOUNT}, ["position", "amount"])
@@ -82,11 +83,11 @@ BUDGET_TOOLS = (
         _schema(
             {
                 "amount": _AMOUNT,
-                "paid_on": _TEXT,
+                "paid_on": _VALUE_TEXT,
                 "recipient": _TEXT,
                 "transaction_ref": _TEXT,
                 "payer_label": _TEXT,
-                "currency": _TEXT,
+                "currency": _VALUE_TEXT,
                 "route_id": _TEXT,
             },
             [],
@@ -97,7 +98,7 @@ BUDGET_TOOLS = (
         "Record a resident's explicit statement that they actually handed KZT cash "
         "to Nikolay, the accountant. No receipt or account number is needed. "
         "Use the stated date when supplied. Otherwise the backend uses the local message date.",
-        _schema({"amount": _AMOUNT, "paid_on": _TEXT}, ["amount"]),
+        _schema({"amount": _AMOUNT, "paid_on": _VALUE_TEXT}, ["amount"]),
     ),
     Tool(
         "record_intermediary_transfer",
@@ -109,7 +110,7 @@ BUDGET_TOOLS = (
                 "intermediary_username": _TEXT,
                 "asset": _TEXT,
                 "reported_amount": _TEXT,
-                "period": _TEXT,
+                "period": _VALUE_TEXT,
             },
             ["asset", "reported_amount"],
         ),
@@ -131,9 +132,9 @@ BUDGET_TOOLS = (
         _schema(
             {
                 "amount": _AMOUNT,
-                "received_on": _TEXT,
+                "received_on": _VALUE_TEXT,
                 "payer_label": _TEXT,
-                "currency": _TEXT,
+                "currency": _VALUE_TEXT,
                 "recipient": _TEXT,
                 "transaction_ref": _TEXT,
             },
@@ -201,8 +202,8 @@ BUDGET_TOOLS = (
         _schema(
             {
                 "amount": _AMOUNT,
-                "paid_on": _TEXT,
-                "target_month": _TEXT,
+                "paid_on": _VALUE_TEXT,
+                "target_month": _VALUE_TEXT,
                 "article": _TEXT,
                 "purpose": {"type": "string", "enum": [item.value for item in ExpensePurpose]},
                 "comment": _TEXT,
@@ -230,7 +231,7 @@ BUDGET_TOOLS = (
         "Associate an actual refund with factual contribution rows. Use the refund reference "
         "provided by the accountant or returned by record_refund in this turn.",
         _schema(
-            {"refund_id": _TEXT, "lines": {"type": "array", "items": _REFUND_LINE}},
+            {"refund_id": _VALUE_TEXT, "lines": {"type": "array", "items": _REFUND_LINE}},
             ["lines"],
         ),
     ),
@@ -312,7 +313,7 @@ def _allocation(data: dict[str, Json]) -> tuple[AllocationLine, ...]:
             AllocationLine(
                 Purpose(_required_text(row, "purpose")),
                 _amount(row),
-                date.fromisoformat(period) if period else None,
+                date.fromisoformat(period) if period is not None else None,
                 _text(row, "resident_id"),
                 _text(row, "tariff_version_id"),
                 _text(row, "comment") or "",
@@ -499,7 +500,7 @@ class BudgetBridge:
                     case = self._budget.record_cash_claim(
                         self._turn,
                         amount=_amount(data),
-                        paid_on=date.fromisoformat(paid_on) if paid_on else None,
+                        paid_on=date.fromisoformat(paid_on) if paid_on is not None else None,
                     )
                     self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "record_intermediary_transfer":

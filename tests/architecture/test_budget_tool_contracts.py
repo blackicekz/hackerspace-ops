@@ -27,6 +27,7 @@ class BudgetToolContractTest(unittest.TestCase):
                 "maximum",
                 "minItems",
                 "maxItems",
+                "minLength",
             },
         )
         properties = schema.get("properties")
