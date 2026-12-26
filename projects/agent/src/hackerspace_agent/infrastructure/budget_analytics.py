@@ -37,7 +37,7 @@ REPORT_TOOL = Tool(
             "end": {"type": "string"},
             "axis": {"enum": [item.value for item in DateAxis], "type": "string"},
             "status": {"enum": ["Факт", "План"], "type": "string"},
-            "purpose": {"type": "string"},
+            "purpose": {"type": "string", "minLength": 1},
             "group": {"enum": [item.value for item in ReportGroup], "type": "string"},
             "residents": {
                 "type": "array",
@@ -118,7 +118,7 @@ class AnalyticsTurn:
                 date.fromisoformat(_string(args, "end")),
                 DateAxis(_string(args, "axis")),
                 _string(args, "status", "Факт"),
-                _string(args, "purpose") or None,
+                _string(args, "purpose") if "purpose" in args else None,
                 ReportGroup(_string(args, "group", "total")),
                 tuple(name for name in residents if isinstance(name, str)),
                 top,

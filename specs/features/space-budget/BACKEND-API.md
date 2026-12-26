@@ -149,8 +149,9 @@ names are grouped by normalized spelling, without assuming identity across alias
 With `HACKERSPACE_BUDGET_ANALYTICS_ENABLED=1`, `report_journal` is available to
 the same audiences as the journal. Pass `start` and exclusive `end` as ISO
 dates, and choose `paid_on` or `target_month`. Target-month boundaries must
-be the first day of a month. The default status is `Факт`. Reports accept a
-purpose and a grouping of `total`, `month`, `purpose`, `expense_article` or `resident`.
+be the first day of a month. The default status is `Факт`. Omit `purpose` for
+unfiltered totals; an explicitly empty value is invalid and must not read the journal,
+even when `purposes` is also provided. Reports accept a purpose and a grouping of `total`, `month`, `purpose`, `expense_article` or `resident`.
 For `resident`, supply up to 20 explicit Telegram handles in `residents`.
 This grouping matches handles case-insensitively and totals contribution rows
 by the resident credited in the journal, including contribution reversals. Set `purpose=Донат` with explicit handles to total

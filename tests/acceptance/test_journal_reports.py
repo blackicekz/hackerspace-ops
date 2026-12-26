@@ -9,7 +9,15 @@ from unittest.mock import AsyncMock, patch
 
 from hackerspace_agent.adapters.budget_codex import CodexBudget
 from hackerspace_agent.adapters.codex_oauth import CodexOAuth
-from hackerspace_agent.budget_loop import BudgetLoop, Call, Json, Outcome, Reply, Request
+from hackerspace_agent.budget_loop import (
+    BudgetLoop,
+    Call,
+    Json,
+    Outcome,
+    Reply,
+    Request,
+    ToolResult,
+)
 from hackerspace_agent.infrastructure.budget_analytics import (
     MAX_CHART_GROUPS,
     REPORT_TOOL,
@@ -205,6 +213,57 @@ class JournalReportTest(unittest.IsolatedAsyncioTestCase):
                             if isinstance(row, dict)
                         },
                     )
+
+    async def test_group_report_rejects_empty_purpose_before_reading_journal(self) -> None:
+        with TemporaryDirectory() as tmp:
+            budget, store = _budget(Path(tmp) / "budget.sqlite")
+            resident = BudgetTurn(201, "group-report", True)
+            base: dict[str, Json] = {"start": "2026-11-01", "end": "2026-12-01", "axis": "paid_on"}
+
+            async def run(filters: dict[str, Json]) -> ToolResult:
+                model = ScriptedModel(
+                    Call("report_journal", {**base, **filters}, "report"), Reply("Отчёт.")
+                )
+                bridge = GroupBudgetBridge(
+                    budget,
+                    resident,
+                    "https://t.me/test",
+                    analytics=BudgetAnalytics().new_turn(),
+                )
+                turn = await BudgetLoop(model, (*GROUP_TOOLS, REPORT_TOOL)).run(
+                    Request("Отчёт"), bridge
+                )
+                return turn.exchanges[0].result
+
+            with patch.object(budget, "journal_report", wraps=budget.journal_report) as read:
+                invalid_filters: tuple[dict[str, Json], ...] = (
+                    {"purpose": ""},
+                    {
+                        "purpose": "",
+                        "purposes": ["Донат"],
+                        "group": "resident",
+                        "residents": ["@test"],
+                    },
+                )
+                for filters in invalid_filters:
+                    result = await run(filters)
+                    self.assertEqual(Outcome.CLARIFY, result.outcome)
+                    self.assertEqual(
+                        {"reason": "invalid_argument", "field": "purpose"}, result.data
+                    )
+                read.assert_not_called()
+                result = await run({})
+                self.assertEqual(Outcome.OK, result.outcome)
+                total = result.data["totals"]
+                assert isinstance(total, dict)
+                self.assertEqual(4, total["count"])
+                read.assert_called_once()
+                filtered = await run({"purpose": "Донат"})
+                self.assertEqual(Outcome.OK, filtered.outcome)
+                subtotal = filtered.data["totals"]
+                assert isinstance(subtotal, dict)
+                self.assertEqual(1, subtotal["count"])
+            self.assertEqual((), store.snapshot())
 
     async def test_failed_chart_still_completes_report_with_totals_only(self) -> None:
         with TemporaryDirectory() as tmp:
