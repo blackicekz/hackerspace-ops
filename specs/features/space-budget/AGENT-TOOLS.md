@@ -29,7 +29,9 @@ separately from checking the authority to link an onward route, change a receipt
 an intermediary transfer. An unauthorized attempt is still `forbidden`; its observation
 does not attach or retire a route or issue any receipt notice, and a subsequent opaque
 reupload cannot open an intermediary route. The bridge forwards the trusted recipient
-and fingerprint before asking the model or validating receipt-tool arguments. Invalid tool
+and any available fingerprint before asking the model or validating receipt-tool arguments.
+If there is no fingerprint, recipient recognition still blocks later attempts from the same
+trusted source, but does not classify any other source. Invalid tool
 arguments or incomplete payment fields still require clarification, but an opaque
 reupload is refused even if the first turn only replied and did not call a tool.
 
