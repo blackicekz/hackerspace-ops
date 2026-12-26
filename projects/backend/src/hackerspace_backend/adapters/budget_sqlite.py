@@ -107,6 +107,9 @@ CREATE TABLE IF NOT EXISTS budget_receipt_fingerprint (
 CREATE TABLE IF NOT EXISTS budget_direct_route_source (
     source_ref TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS budget_direct_route_fingerprint (
+    fingerprint TEXT PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS budget_claim_source (
     source_ref TEXT PRIMARY KEY,
     case_id TEXT NOT NULL REFERENCES budget_case(id)
@@ -286,34 +289,64 @@ class SqliteBudgetStore:
         # Commit the routing fact even when the caller receives a refusal.
         raise DirectSpaceReceipt("the source or attachment identifies a direct receipt")
 
-    def reconcile_direct_route(
+    def remember_direct_route(
         self, source_ref: str, resident_id: int, fingerprint: str | None
     ) -> None:
         with self._connection(write=True) as connection:
-            self._reconcile_direct_route(connection, source_ref, resident_id, fingerprint)
+            self._retain_direct_routing_evidence(connection, source_ref, resident_id, fingerprint)
+
+    def _reconcile_direct_route(
+        self,
+        connection: sqlite3.Connection,
+        source_ref: str,
+        resident_id: int,
+        fingerprint: str | None,
+    ) -> bool:
+        direct_file = connection.execute(
+            "SELECT 1 FROM budget_direct_route_fingerprint WHERE fingerprint = ? "
+            "UNION ALL SELECT 1 FROM budget_receipt_fingerprint AS file "
+            "JOIN budget_case AS receipt ON receipt.id = file.case_id "
+            "WHERE file.fingerprint = ? AND receipt.cash_handover = 0",
+            (fingerprint, fingerprint),
+        ).fetchone()
+        direct_source = connection.execute(
+            "SELECT 1 FROM budget_direct_route_source WHERE source_ref = ? "
+            "UNION ALL SELECT 1 FROM budget_claim_source AS claim "
+            "JOIN budget_case AS receipt ON receipt.id = claim.case_id "
+            "WHERE claim.source_ref = ? AND receipt.cash_handover = 0",
+            (source_ref, source_ref),
+        ).fetchone()
+        if direct_file is None and direct_source is None:
+            return False
+        self._retain_direct_routing_evidence(
+            connection, source_ref, resident_id, fingerprint if direct_file is not None else None
+        )
+        return True
 
     @staticmethod
-    def _reconcile_direct_route(
+    def _retain_direct_routing_evidence(
         connection: sqlite3.Connection, source_ref: str, resident_id: int, fingerprint: str | None
-    ) -> bool:
-        direct_receipt = connection.execute(
-            "SELECT 1 FROM budget_direct_route_source WHERE source_ref = ? "
-            "UNION ALL SELECT 1 FROM budget_case WHERE cash_handover = 0 AND id IN ("
-            "SELECT case_id FROM budget_claim_source WHERE source_ref = ? "
-            "UNION SELECT case_id FROM budget_receipt_fingerprint WHERE fingerprint = ?)",
-            (source_ref, source_ref, fingerprint),
-        ).fetchone()
-        if direct_receipt is None:
-            return False
+    ) -> None:
         connection.execute(
             "INSERT OR IGNORE INTO budget_direct_route_source VALUES (?)", (source_ref,)
         )
+        if fingerprint is not None:
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_direct_route_fingerprint VALUES (?)", (fingerprint,)
+            )
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_direct_route_source "
+                "SELECT source_ref FROM budget_intermediary AS route "
+                "JOIN budget_intermediary_attachment AS file ON file.route_id = route.id "
+                "WHERE file.fingerprint = ?",
+                (fingerprint,),
+            )
         connection.execute(
-            "DELETE FROM budget_intermediary WHERE source_ref = ? "
-            "AND resident_id = ? AND case_id IS NULL",
-            (source_ref, resident_id),
+            "DELETE FROM budget_intermediary WHERE resident_id = ? AND case_id IS NULL AND ("
+            "source_ref = ? OR id IN (SELECT route_id FROM budget_intermediary_attachment "
+            "WHERE fingerprint = ?))",
+            (resident_id, source_ref, fingerprint),
         )
-        return True
 
     def _save_intermediary(
         self,
@@ -483,6 +516,18 @@ class SqliteBudgetStore:
                 )
                 self._write_payment(connection, case.payment)
                 if route_id is not None:
+                    if (
+                        connection.execute(
+                            "SELECT 1 FROM budget_intermediary AS route "
+                            "JOIN budget_direct_route_source AS direct USING (source_ref) "
+                            "WHERE route.id = ?",
+                            (route_id,),
+                        ).fetchone()
+                        is not None
+                    ):
+                        raise ValueError(
+                            "existing intermediary route requires manual reconciliation"
+                        )
                     linked = connection.execute(
                         "UPDATE budget_intermediary SET case_id = ? "
                         "WHERE id = ? AND case_id IS NULL",

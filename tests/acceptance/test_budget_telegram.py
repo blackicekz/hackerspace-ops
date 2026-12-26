@@ -363,7 +363,14 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(store.payment_for_message("telegram:201:3"))
             self.assertEqual((saved,), store.snapshot())
 
-    async def test_recognized_recipient_and_stored_file_retire_a_telegram_route(self) -> None:
+    async def test_recognized_recipient_retires_a_telegram_route_with_or_without_saved_claim(
+        self,
+    ) -> None:
+        for save_claim in (False, True):
+            with self.subTest(saved_claim=save_claim):
+                await self._check_telegram_recipient_retires_route(save_claim=save_claim)
+
+    async def _check_telegram_recipient_retires_route(self, *, save_claim: bool) -> None:
         with TemporaryDirectory() as directory:
             store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
             store.accept_provider_notice(201)
@@ -389,11 +396,11 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                     call_id,
                 )
 
+            store_claim = (Call("record_claim", {}, "direct"), Reply("Прямая квитанция."))
             model = ScriptedModel(
                 route("provisional"),
                 Reply("Предварительный маршрут."),
-                Call("record_claim", {}, "direct"),
-                Reply("Прямая квитанция."),
+                *(store_claim if save_claim else ()),
                 route("recognized"),
                 Reply("Это прямая квитанция."),
                 route("retry-without-file"),
@@ -423,23 +430,25 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             route_id = provisional.data["route_id"]
             assert isinstance(route_id, str)
             bot.get_file.side_effect = None
-            await upload(3)
-            self.assertEqual(Outcome.OK, model.received_exchanges[3][-1].result.outcome)
-            (saved,) = store.snapshot()
+            if save_claim:
+                await upload(3)
+                self.assertEqual(Outcome.OK, model.received_exchanges[3][-1].result.outcome)
+            snapshot = store.snapshot()
+            self.assertEqual(int(save_claim), len(snapshot))
             await upload(2)
-            recognized = model.received_exchanges[5][-1].result
+            recognized = model.received_exchanges[-1][-1].result
             self.assertEqual(Outcome.CLARIFY, recognized.outcome)
             self.assertEqual("direct_space_receipt", recognized.data["reason"])
             with self.assertRaises(KeyError):
                 store.get_intermediary(route_id)
             bot.get_file.side_effect = TelegramError("synthetic attachment download failure")
             await upload(2)
-            retry = model.received_exchanges[7][-1].result
+            retry = model.received_exchanges[-1][-1].result
             self.assertEqual(Outcome.CLARIFY, retry.outcome)
             self.assertEqual("direct_space_receipt", retry.data["reason"])
-            self.assertEqual(2, reader.extract.await_count)
+            self.assertEqual(1 + int(save_claim), reader.extract.await_count)
             self.assertIsNone(store.payment_for_message("telegram:201:2"))
-            self.assertEqual((saved,), store.snapshot())
+            self.assertEqual(snapshot, store.snapshot())
 
     async def test_configured_expense_recorder_can_finish_receipt_after_clarifying(self) -> None:
         with TemporaryDirectory() as directory:
