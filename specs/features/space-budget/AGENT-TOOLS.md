@@ -31,14 +31,17 @@ bank evidence to the stored evidence for fingerprint binding, not for rewriting 
 receipt. Matching bank evidence may bind a newly supplied trusted fingerprint and
 supersede unlinked same-owner provisional routes by source or fingerprint in the same
 transaction. The superseded sources remain classified as direct for routing only.
-A replay with mismatched evidence does not bind the new file or supersede a route
-based on that fingerprint; a cash case does not trigger bank-route replacement.
+When a bank replay returns a cash case or a bank case with mismatched evidence, it does not
+bind the new file to that payment or retire routes based on it. If the trusted file identifies
+a configured space recipient, its fingerprint remains usable for direct-routing refusal only,
+including reuploads from another source. This does not record bank evidence for the cash
+claim or change any payment decision.
 A fingerprint already assigned to another payment, a linked or foreign-owned route
 that would have to be replaced, or an incompatible explicit `route_id` results in
 `clarify` without writing receipt, decision or linkage changes from that replay. For a
-routing conflict, an ineligible submitter of a matching direct bank receipt, or a matched
-`record_known_receipt` that would change `not_received`, the backend retains the verified
-routing source and compatible file evidence even though the receipt transaction is rolled back. This does not record cash,
+routing conflict, direct file with conflicting bank evidence, ineligible submitter of a matching
+receipt, or matched `record_known_receipt` that would change `not_received`, the backend retains
+verified routing evidence even though the receipt transaction is rolled back. This does not record cash,
 notify anyone of confirmation or bind a message to a case; it prevents new routes and
 blocks automatic linking of the conflicting unlinked route. Ordinary input and role
 checks still apply before replay handling.
