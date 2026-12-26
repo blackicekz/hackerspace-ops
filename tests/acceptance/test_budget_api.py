@@ -512,6 +512,38 @@ class BudgetApiTest(unittest.TestCase):
                 [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
             )
 
+    def test_trusted_recipient_without_fingerprint_blocks_only_the_same_source(self) -> None:
+        source = BudgetTurn(1, "direct-recipient-no-fingerprint", True)
+        bridge = BudgetBridge(self.budget, source, {"recipient": "space-recipient"})
+        self.assertEqual("space", asyncio.run(bridge.read_context())["receipt_destination"])
+        args: dict[str, Json] = {"intermediary_id": 8, "asset": "KZT", "reported_amount": "50000"}
+        invalid = Call("record_intermediary_transfer", {**args, "period": "2026-12"}, "invalid")
+        self.assertEqual(Outcome.CLARIFY, asyncio.run(bridge.execute(invalid)).outcome)
+        retry = asyncio.run(
+            BudgetBridge(self.budget, source).execute(
+                Call("record_intermediary_transfer", args, "retry")
+            )
+        )
+        self.assertEqual(Outcome.CLARIFY, retry.outcome)
+        self.assertEqual("direct_space_receipt", retry.data["reason"])
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                source,
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+            )
+        unrelated = self.budget.record_intermediary(
+            BudgetTurn(1, "independent-route", True),
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="50000",
+            period=None,
+        )
+        self.assertEqual("independent-route", unrelated.source_ref)
+        self.assertEqual((), self.store.snapshot())
+
     def test_backend_owns_direct_receipt_routing_for_intermediary_reports(self) -> None:
         turn = BudgetTurn(1, "direct-backend", is_resident=True)
         with self.assertRaises(DirectSpaceReceipt):

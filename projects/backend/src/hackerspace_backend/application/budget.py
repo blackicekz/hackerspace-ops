@@ -233,11 +233,7 @@ class Budget:
     def observe_direct_attachment(
         self, turn: BudgetTurn, recipient_ref: str | None, fingerprint: str | None
     ) -> None:
-        if (
-            fingerprint is not None
-            and recipient_ref
-            and self.is_configured_recipient(recipient_ref)
-        ):
+        if recipient_ref and self.is_configured_recipient(recipient_ref):
             self._repository.remember_direct_route(
                 turn.source_ref, turn.actor_id, fingerprint, retire_provisional=False
             )
@@ -311,7 +307,7 @@ class Budget:
         route_id: str | None = None,
         fingerprint: str | None = None,
     ) -> BudgetCase:
-        if not evidence.cash_handover:
+        if fingerprint is not None and not evidence.cash_handover:
             self.observe_direct_attachment(turn, evidence.recipient_ref, fingerprint)
         if turn.local_date is not None and evidence.paid_on > turn.local_date:
             raise ValueError("payment date cannot be in the future")
@@ -349,7 +345,7 @@ class Budget:
     def record_known_receipt(
         self, turn: BudgetTurn, evidence: ReceiptEvidence, *, fingerprint: str | None = None
     ) -> BudgetCase:
-        if not evidence.cash_handover:
+        if fingerprint is not None and not evidence.cash_handover:
             self.observe_direct_attachment(turn, evidence.recipient_ref, fingerprint)
         self._require_accountant(turn)
         if turn.payment_id is not None:

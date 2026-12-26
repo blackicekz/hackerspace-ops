@@ -799,6 +799,50 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((), store.snapshot())
             bot.send_photo.assert_not_awaited()
 
+    async def test_telegram_recipient_observation_without_fingerprint_protects_the_source(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            store.accept_provider_notice(201)
+            budget = Budget(
+                store, TestIds(), store, BudgetRoles(202, 203, 204), frozenset({"space"})
+            )
+            args: dict[str, Json] = {
+                "intermediary_id": 202,
+                "asset": "KZT",
+                "reported_amount": "50000",
+            }
+            model = ScriptedModel(
+                Call("record_intermediary_transfer", {**args, "period": "2026-12"}, "invalid"),
+                Reply("Уточните дату."),
+                Call("record_intermediary_transfer", args, "retry"),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = TelegramBudget(
+                budget,
+                store,
+                BudgetLoop(model, BUDGET_TOOLS),
+                TestReceiptReader(),
+                -100123,
+                202,
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            extract = AsyncMock(
+                side_effect=[({"recipient": "space"}, None, None), (None, None, None)]
+            )
+            with patch.object(runtime, "_extract", extract):
+                await runtime.handle(private_update(2, ""), bot)
+                self.assertEqual("space", model.contexts[0]["receipt_destination"])
+                self.assertEqual(Outcome.CLARIFY, model.received_exchanges[-1][-1].result.outcome)
+                await runtime.handle(private_update(2, ""), bot)
+            retry = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, retry.outcome)
+            self.assertEqual("direct_space_receipt", retry.data["reason"])
+            self.assertEqual((), store.snapshot())
+            bot.send_photo.assert_not_awaited()
+
     async def test_configured_expense_recorder_can_finish_receipt_after_clarifying(self) -> None:
         with TemporaryDirectory() as directory:
             env = {
