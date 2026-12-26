@@ -1,5 +1,7 @@
 import asyncio
+import sqlite3
 import unittest
+from contextlib import closing
 from datetime import UTC, date, datetime
 from io import BytesIO
 from pathlib import Path
@@ -7,7 +9,15 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-from hackerspace_agent.budget_loop import BudgetLoop, Call, ChatMessage, Json, Reply, Unsupported
+from hackerspace_agent.budget_loop import (
+    BudgetLoop,
+    Call,
+    ChatMessage,
+    Json,
+    Outcome,
+    Reply,
+    Unsupported,
+)
 from hackerspace_agent.infrastructure.bootstrap import build_application
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS
@@ -23,7 +33,7 @@ from hackerspace_backend.application.budget_journal import (
     JournalTransaction,
     JournalView,
 )
-from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose
+from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, ReceiptStatus
 from PIL import Image
 from telegram import Bot, Message, MessageOriginUser, Update, User
 from telegram.constants import ChatAction
@@ -69,6 +79,57 @@ def private_update(
     return update
 
 
+def _routing_call(call_id: str, *, intermediary_id: int = 202) -> Call:
+    return Call(
+        "record_intermediary_transfer",
+        {
+            "intermediary_id": intermediary_id,
+            "asset": "KZT",
+            "reported_amount": "50000",
+        },
+        call_id,
+    )
+
+
+def _routing_frame() -> bytes:
+    image = BytesIO()
+    Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+    return image.getvalue()
+
+
+def _routing_bot() -> AsyncMock:
+    bot = AsyncMock(spec=Bot)
+    bot.get_chat_member.return_value.status = "member"
+    bot.get_file.return_value.download_as_bytearray.return_value = bytearray(_routing_frame())
+    bot.send_photo.return_value.message_id = 301
+    return bot
+
+
+def _routing_photo(
+    message_id: int, text: str = "", *, actor: int = 201, file_id: str = "receipt"
+) -> MagicMock:
+    update = private_update(message_id, text, actor=actor)
+    update.message.photo = (MagicMock(file_id=file_id),)
+    return update
+
+
+def _routing_fixture(path: Path, *actors: int) -> tuple[SqliteBudgetStore, Budget]:
+    store = SqliteBudgetStore(path)
+    for actor in actors or (201,):
+        store.accept_provider_notice(actor)
+    return store, Budget(store, TestIds(), store, BudgetRoles(202, 203, 204), frozenset({"space"}))
+
+
+def _routing_runtime(
+    budget: Budget, store: SqliteBudgetStore, model: ScriptedModel, reader: TestReceiptReader
+) -> TelegramBudget:
+    return TelegramBudget(budget, store, BudgetLoop(model, BUDGET_TOOLS), reader, -100123, 202)
+
+
+def _routing_receipt() -> dict[str, Json]:
+    return {"amount": "50000", "currency": "KZT", "date": "2026-12-02", "recipient": "space"}
+
+
 class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
     async def test_typing_pulses_during_work_and_stops_on_exit(self) -> None:
         bot = AsyncMock(spec=Bot)
@@ -89,6 +150,632 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(stopped.is_set())
         self.assertTrue(stopped.is_set())
         bot.send_chat_action.assert_awaited_once_with(201, ChatAction.TYPING)
+
+    async def test_direct_receipt_from_telegram_is_not_routed_via_intermediary(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            store, budget = _routing_fixture(path)
+            provisional = budget.record_intermediary(
+                BudgetTurn(201, "telegram:201:2", True),
+                intermediary_id=202,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+            )
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.return_value = {
+                "amount": "50000",
+                "currency": "KZT",
+                "date": "2026-12-02",
+                "recipient": "space",
+            }
+            model = ScriptedModel(
+                _routing_call("wrong-route"),
+                Call("record_claim", {}, "direct"),
+                Reply("Поступление заявлено."),
+            )
+            runtime = _routing_runtime(budget, store, model, reader)
+            bot = _routing_bot()
+            bot.send_message.return_value.message_id = 301
+            update = _routing_photo(2, "Перевёл спейсу", file_id="receipt-photo")
+            await runtime.handle(update, bot)
+
+            reader.extract.assert_awaited_once_with(_routing_frame(), "image/jpeg")
+            self.assertEqual(
+                "direct_space_receipt", model.received_exchanges[1][-1].result.data["reason"]
+            )
+            (case,) = store.snapshot()
+            self.assertEqual(50_000, case.payment.plan_amount)
+            self.assertEqual(case.payment.id, store.payment_for_message("telegram:201:2"))
+            with self.assertRaises(KeyError):
+                store.get_intermediary(provisional.id)
+            with closing(sqlite3.connect(path)) as connection:
+                self.assertEqual(
+                    [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+                )
+
+    async def test_reuploaded_direct_receipt_without_ocr_still_cannot_be_routed(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            store, budget = _routing_fixture(path)
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [
+                _routing_receipt(),
+                {"status": "unavailable"},
+            ]
+            model = ScriptedModel(
+                Call("record_claim", {}, "direct"),
+                Reply("Поступление заявлено."),
+                _routing_call("wrong-route"),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = _routing_runtime(budget, store, model, reader)
+            bot = _routing_bot()
+            for message_id in (2, 3):
+                update = _routing_photo(message_id, "", file_id=f"receipt-{message_id}")
+                await runtime.handle(update, bot)
+            self.assertEqual(
+                [(_routing_frame(), "image/jpeg")] * 2,
+                [call.args for call in reader.extract.await_args_list],
+            )
+            self.assertEqual("unknown", model.contexts[2]["receipt_destination"])
+            result = model.received_exchanges[3][-1].result
+            self.assertEqual(Outcome.CLARIFY, result.outcome)
+            self.assertEqual("direct_space_receipt", result.data["reason"])
+            (case,) = store.snapshot()
+            self.assertEqual(50_000, case.payment.plan_amount)
+            self.assertIsNone(store.payment_for_message("telegram:201:3"))
+            with closing(sqlite3.connect(path)) as connection:
+                self.assertEqual(
+                    [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+                )
+
+    async def test_recognized_reupload_replaces_the_previous_telegram_route(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            store, budget = _routing_fixture(path)
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [
+                {"status": "unavailable"},
+                _routing_receipt(),
+            ]
+            model = ScriptedModel(
+                _routing_call("provisional-route"),
+                Reply("Есть предварительный маршрут."),
+                Call("record_claim", {}, "recognized-receipt"),
+                Reply("Прямая квитанция."),
+            )
+            runtime = _routing_runtime(budget, store, model, reader)
+            bot = _routing_bot()
+            first = _routing_photo(2, "", file_id="opaque-file")
+            await runtime.handle(first, bot)
+            provisional = model.received_exchanges[1][-1].result
+            self.assertEqual(Outcome.OK, provisional.outcome)
+            route_id = provisional.data["route_id"]
+            assert isinstance(route_id, str)
+            self.assertEqual("telegram:201:2", store.get_intermediary(route_id).source_ref)
+            self.assertEqual((), store.snapshot())
+            second = _routing_photo(3, "", file_id="recognized-file")
+            await runtime.handle(second, bot)
+            self.assertEqual(
+                [(_routing_frame(), "image/jpeg")] * 2,
+                [call.args for call in reader.extract.await_args_list],
+            )
+            with self.assertRaises(KeyError):
+                store.get_intermediary(route_id)
+            (case,) = store.snapshot()
+            self.assertEqual(50_000, case.payment.plan_amount)
+            self.assertEqual(case.payment.id, store.payment_for_message("telegram:201:3"))
+            with closing(sqlite3.connect(path)) as connection:
+                self.assertEqual(
+                    [],
+                    connection.execute("SELECT * FROM budget_intermediary_attachment").fetchall(),
+                )
+
+    async def test_direct_source_replay_keeps_telegram_route_from_reappearing(self) -> None:
+        with TemporaryDirectory() as directory:
+            store, budget = _routing_fixture(Path(directory) / "budget.sqlite")
+            saved = budget.record_assertion(
+                BudgetTurn(201, "telegram:201:2", True),
+                ReceiptEvidence(50_000, date(2026, 12, 2), "space"),
+            )
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [
+                {"status": "unavailable"},
+                _routing_receipt(),
+                {"status": "unavailable"},
+            ]
+
+            model = ScriptedModel(
+                _routing_call("provisional"),
+                Reply("Предварительный маршрут."),
+                Call("record_claim", {}, "direct-replay"),
+                Reply("Прямая квитанция."),
+                _routing_call("retry"),
+                Reply("Это прямая квитанция."),
+                _routing_call("download-failed"),
+                Reply("Источник уже известен."),
+            )
+            runtime = _routing_runtime(budget, store, model, reader)
+            bot = _routing_bot()
+
+            await runtime.handle(_routing_photo(3), bot)
+            provisional = model.received_exchanges[1][-1].result
+            self.assertEqual(Outcome.OK, provisional.outcome)
+            route_id = provisional.data["route_id"]
+            assert isinstance(route_id, str)
+            await runtime.handle(_routing_photo(2), bot)
+            self.assertEqual(Outcome.OK, model.received_exchanges[3][-1].result.outcome)
+            with self.assertRaises(KeyError):
+                store.get_intermediary(route_id)
+            await runtime.handle(_routing_photo(3), bot)
+            retry = model.received_exchanges[5][-1].result
+            self.assertEqual(Outcome.CLARIFY, retry.outcome)
+            self.assertEqual("direct_space_receipt", retry.data["reason"])
+            bot.get_file.side_effect = TelegramError("synthetic attachment download failure")
+            await runtime.handle(_routing_photo(3), bot)
+            failed_download = model.received_exchanges[7][-1].result
+            self.assertEqual(Outcome.CLARIFY, failed_download.outcome)
+            self.assertEqual("direct_space_receipt", failed_download.data["reason"])
+            self.assertEqual(3, reader.extract.await_count)
+            self.assertIsNone(store.payment_for_message("telegram:201:3"))
+            self.assertEqual((saved,), store.snapshot())
+
+    async def test_recognized_recipient_retires_a_telegram_route_with_or_without_saved_claim(
+        self,
+    ) -> None:
+        for save_claim in (False, True):
+            with self.subTest(saved_claim=save_claim):
+                await self._check_telegram_recipient_retires_route(save_claim=save_claim)
+
+    async def _check_telegram_recipient_retires_route(self, *, save_claim: bool) -> None:
+        with TemporaryDirectory() as directory:
+            store, budget = _routing_fixture(Path(directory) / "budget.sqlite")
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.return_value = {
+                "amount": "50000",
+                "currency": "KZT",
+                "date": "2026-12-02",
+                "recipient": "space",
+            }
+
+            store_claim = (Call("record_claim", {}, "direct"), Reply("Прямая квитанция."))
+            model = ScriptedModel(
+                _routing_call("provisional"),
+                Reply("Предварительный маршрут."),
+                *(store_claim if save_claim else ()),
+                _routing_call("recognized"),
+                Reply("Это прямая квитанция."),
+                _routing_call("retry-without-file"),
+                Reply("Источник уже известен."),
+            )
+            runtime = _routing_runtime(budget, store, model, reader)
+            bot = _routing_bot()
+
+            bot.get_file.side_effect = TelegramError("synthetic attachment download failure")
+            await runtime.handle(_routing_photo(2), bot)
+            provisional = model.received_exchanges[1][-1].result
+            self.assertEqual(Outcome.OK, provisional.outcome)
+            route_id = provisional.data["route_id"]
+            assert isinstance(route_id, str)
+            bot.get_file.side_effect = None
+            if save_claim:
+                await runtime.handle(_routing_photo(3), bot)
+                self.assertEqual(Outcome.OK, model.received_exchanges[3][-1].result.outcome)
+            snapshot = store.snapshot()
+            self.assertEqual(int(save_claim), len(snapshot))
+            await runtime.handle(_routing_photo(2), bot)
+            recognized = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, recognized.outcome)
+            self.assertEqual("direct_space_receipt", recognized.data["reason"])
+            with self.assertRaises(KeyError):
+                store.get_intermediary(route_id)
+            bot.get_file.side_effect = TelegramError("synthetic attachment download failure")
+            await runtime.handle(_routing_photo(2), bot)
+            retry = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, retry.outcome)
+            self.assertEqual("direct_space_receipt", retry.data["reason"])
+            self.assertEqual(1 + int(save_claim), reader.extract.await_count)
+            self.assertIsNone(store.payment_for_message("telegram:201:2"))
+            self.assertEqual(snapshot, store.snapshot())
+
+    async def test_direct_claim_conflict_blocks_opaque_reupload_and_stale_telegram_route(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            store, budget = _routing_fixture(Path(directory) / "budget.sqlite", 201, 202, 205)
+            reader = AsyncMock(spec=TestReceiptReader)
+            evidence = {
+                "amount": "50000",
+                "currency": "KZT",
+                "date": "2026-12-02",
+                "recipient": "space",
+            }
+            reader.extract.side_effect = [
+                {"status": "unavailable"},
+                evidence,
+                {"status": "unavailable"},
+                evidence,
+            ]
+
+            model = ScriptedModel(
+                _routing_call("provisional"),
+                Reply("Предварительный маршрут."),
+                Call("record_claim", {}, "recognize-copy"),
+                Reply("Нужна ручная сверка."),
+                _routing_call("try-opaque-copy"),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = _routing_runtime(budget, store, model, reader)
+            bot = _routing_bot()
+
+            async def upload(message_id: int, actor: int, color: str = "white") -> None:
+                image = BytesIO()
+                Image.new("RGB", (32, 32), color).save(image, format="JPEG")
+                bot.get_file.return_value.download_as_bytearray.return_value = bytearray(
+                    image.getvalue()
+                )
+                update = _routing_photo(
+                    message_id, "", actor=actor, file_id=f"receipt-{message_id}"
+                )
+                await runtime.handle(update, bot)
+
+            await upload(2, 201)
+            provisional = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.OK, provisional.outcome)
+            route_id = provisional.data["route_id"]
+            assert isinstance(route_id, str)
+            original_route = store.get_intermediary(route_id)
+            await upload(3, 205)
+            self.assertEqual(Outcome.CLARIFY, model.received_exchanges[-1][-1].result.outcome)
+            self.assertEqual((), store.snapshot())
+            await upload(4, 205)
+            reupload = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, reupload.outcome)
+            self.assertEqual("direct_space_receipt", reupload.data["reason"])
+            model.actions.extend(
+                [
+                    Call("record_claim", {"route_id": route_id}, "link-stale-route"),
+                    Reply("Нужна ручная сверка."),
+                ]
+            )
+            await upload(5, 202, "black")
+            self.assertEqual(Outcome.CLARIFY, model.received_exchanges[-1][-1].result.outcome)
+            self.assertEqual(original_route, store.get_intermediary(route_id))
+            self.assertEqual((), store.snapshot())
+            self.assertIsNone(store.payment_for_message("telegram:205:3"))
+            self.assertIsNone(store.payment_for_message("telegram:202:5"))
+            bot.send_photo.assert_not_awaited()
+
+    async def test_not_received_file_replay_is_not_a_telegram_intermediary_route(self) -> None:
+        with TemporaryDirectory() as directory:
+            store, budget = _routing_fixture(Path(directory) / "budget.sqlite", 201, 202)
+            claim = budget.record_assertion(
+                BudgetTurn(201, "original-claim", True),
+                ReceiptEvidence(
+                    50_000, date(2026, 12, 2), "space", "test-bank-ref", "Synthetic Payer"
+                ),
+            )
+            saved = budget.record_receipt_decision(
+                BudgetTurn(202, "not-received", payment_id=claim.payment.id),
+                ReceiptStatus.NOT_RECEIVED,
+            )
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [
+                {
+                    "amount": "50000",
+                    "currency": "KZT",
+                    "date": "2026-12-02",
+                    "recipient": "space",
+                    "transaction_ref": "test-bank-ref",
+                    "sender": "Synthetic Payer",
+                },
+                {"status": "unavailable"},
+            ]
+            model = ScriptedModel(
+                Call("record_known_receipt", {}, "late-file"),
+                _routing_call("reupload"),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = _routing_runtime(budget, store, model, reader)
+            bot = _routing_bot()
+            late = _routing_photo(3, "", actor=202, file_id="late-file")
+            await runtime.handle(late, bot)
+            self.assertIn(
+                "Решение о поступлении не записано", late.message.reply_text.await_args.args[0]
+            )
+            duplicate = _routing_photo(4, "", actor=201, file_id="reupload")
+            await runtime.handle(duplicate, bot)
+            refused_route = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, refused_route.outcome)
+            self.assertEqual("direct_space_receipt", refused_route.data["reason"])
+            self.assertEqual((saved,), store.snapshot())
+            self.assertIsNone(store.payment_for_message("telegram:202:3"))
+            self.assertIsNone(store.payment_for_message("telegram:201:4"))
+            bot.send_message.assert_not_awaited()
+
+    async def test_recognized_bank_replay_of_cash_case_blocks_opaque_telegram_copy(self) -> None:
+        with TemporaryDirectory() as directory:
+            store, budget = _routing_fixture(Path(directory) / "budget.sqlite", 201, 205)
+            cash = budget.record_cash_claim(
+                BudgetTurn(201, "telegram:201:2", True, local_date=date(2026, 12, 2)),
+                amount=40_000,
+            )
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [
+                _routing_receipt(),
+                {"status": "unavailable"},
+            ]
+            model = ScriptedModel(
+                Call("record_claim", {}, "cash-source-bank-replay"),
+                Reply("Сверил заявление."),
+                _routing_call("opaque-reupload"),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = _routing_runtime(budget, store, model, reader)
+            bot = _routing_bot()
+            replay = _routing_photo(2, "", actor=201, file_id="first-photo")
+            await runtime.handle(replay, bot)
+            self.assertEqual(Outcome.OK, model.received_exchanges[-1][-1].result.outcome)
+            self.assertEqual((cash,), store.snapshot())
+            duplicate = _routing_photo(3, "", actor=205, file_id="other-photo")
+            await runtime.handle(duplicate, bot)
+            refused = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, refused.outcome)
+            self.assertEqual("direct_space_receipt", refused.data["reason"])
+            self.assertEqual((cash,), store.snapshot())
+            self.assertIsNone(store.payment_for_message("telegram:205:3"))
+            bot.send_photo.assert_awaited_once()
+            self.assertIn("40000 ₸ наличными", bot.send_photo.await_args.kwargs["caption"])
+
+    async def test_rejected_onward_link_still_blocks_an_opaque_telegram_reupload(self) -> None:
+        for complete in (True, False):
+            with self.subTest(complete=complete):
+                await self._check_rejected_onward_link_retains_direct_file(complete=complete)
+
+    async def _check_rejected_onward_link_retains_direct_file(self, *, complete: bool) -> None:
+        with TemporaryDirectory() as directory:
+            store, budget = _routing_fixture(Path(directory) / "budget.sqlite", 205, 206)
+            route = budget.record_intermediary(
+                BudgetTurn(201, "unrelated-intermediary-route", True),
+                intermediary_id=207,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+            )
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [
+                _routing_receipt() if complete else {"recipient": "space"},
+                {"status": "unavailable"},
+            ]
+            model = ScriptedModel(
+                Call("record_claim", {"route_id": route.id}, "unauthorized-link"),
+                *((Reply("Уточните сумму."),) if not complete else ()),
+                _routing_call("opaque-reupload", intermediary_id=207),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = _routing_runtime(budget, store, model, reader)
+            bot = _routing_bot()
+            first = _routing_photo(2, "", actor=205, file_id="recognized-file")
+            await runtime.handle(first, bot)
+            if complete:
+                self.assertEqual(1, len(model.requests))
+                self.assertIn("операция недоступна", first.message.reply_text.await_args.args[0])
+            else:
+                incomplete = model.received_exchanges[-1][-1].result
+                self.assertEqual(Outcome.CLARIFY, incomplete.outcome)
+                self.assertIn("amount", str(incomplete.data["detail"]))
+            self.assertEqual((), store.snapshot())
+            second = _routing_photo(3, "", actor=206, file_id="opaque-copy")
+            await runtime.handle(second, bot)
+            refused = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, refused.outcome)
+            self.assertEqual("direct_space_receipt", refused.data["reason"])
+            self.assertEqual(route, store.get_intermediary(route.id))
+            self.assertIsNone(store.payment_for_message("telegram:205:2"))
+            self.assertIsNone(store.payment_for_message("telegram:206:3"))
+            self.assertEqual((), store.snapshot())
+            bot.send_photo.assert_not_awaited()
+
+    async def test_recognized_telegram_file_survives_invalid_tool_or_reply_only(self) -> None:
+        for invalid_tool in (True, False):
+            with self.subTest(invalid_tool=invalid_tool):
+                await self._check_telegram_file_routing_without_a_valid_tool(
+                    invalid_tool=invalid_tool
+                )
+
+    async def _check_telegram_file_routing_without_a_valid_tool(
+        self, *, invalid_tool: bool
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            store, budget = _routing_fixture(Path(directory) / "budget.sqlite", 201, 205)
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [{"recipient": "space"}, {"status": "unavailable"}]
+            args: dict[str, Json] = {
+                "intermediary_id": 202,
+                "asset": "KZT",
+                "reported_amount": "50000",
+            }
+            invalid = Call(
+                "record_intermediary_transfer", {**args, "period": "2026-12"}, "invalid-period"
+            )
+            model = ScriptedModel(
+                *((invalid,) if invalid_tool else ()),
+                Reply("Уточните назначение."),
+                Call("record_intermediary_transfer", args, "opaque-copy"),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = _routing_runtime(budget, store, model, reader)
+            bot = _routing_bot()
+            first = _routing_photo(2, "", actor=201, file_id="recognized-file")
+            await runtime.handle(first, bot)
+            if invalid_tool:
+                invalid_result = model.received_exchanges[-1][-1].result
+                self.assertEqual(Outcome.CLARIFY, invalid_result.outcome)
+                self.assertIn("2026-12", str(invalid_result.data["detail"]))
+            else:
+                self.assertEqual([()], model.received_exchanges)
+            duplicate = _routing_photo(3, "", actor=205, file_id="opaque-copy")
+            await runtime.handle(duplicate, bot)
+            refused = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, refused.outcome)
+            self.assertEqual("direct_space_receipt", refused.data["reason"])
+            self.assertEqual((), store.snapshot())
+            bot.send_photo.assert_not_awaited()
+
+    async def test_telegram_recipient_observation_without_fingerprint_protects_the_source(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            store, budget = _routing_fixture(Path(directory) / "budget.sqlite")
+            args: dict[str, Json] = {
+                "intermediary_id": 202,
+                "asset": "KZT",
+                "reported_amount": "50000",
+            }
+            model = ScriptedModel(
+                Call("record_intermediary_transfer", {**args, "period": "2026-12"}, "invalid"),
+                Reply("Уточните дату."),
+                Call("record_intermediary_transfer", args, "retry"),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = TelegramBudget(
+                budget,
+                store,
+                BudgetLoop(model, BUDGET_TOOLS),
+                TestReceiptReader(),
+                -100123,
+                202,
+            )
+            bot = _routing_bot()
+            extract = AsyncMock(
+                side_effect=[({"recipient": "space"}, None, None), (None, None, None)]
+            )
+            with patch.object(runtime, "_extract", extract):
+                await runtime.handle(private_update(2, ""), bot)
+                self.assertEqual("space", model.contexts[0]["receipt_destination"])
+                self.assertEqual(Outcome.CLARIFY, model.received_exchanges[-1][-1].result.outcome)
+                await runtime.handle(private_update(2, ""), bot)
+            retry = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, retry.outcome)
+            self.assertEqual("direct_space_receipt", retry.data["reason"])
+            self.assertEqual((), store.snapshot())
+            bot.send_photo.assert_not_awaited()
+
+    async def test_pending_bank_hint_does_not_block_or_bind_a_new_telegram_route(self) -> None:
+        with TemporaryDirectory() as directory:
+            store, budget = _routing_fixture(Path(directory) / "budget.sqlite")
+            saved = budget.record_assertion(
+                BudgetTurn(201, "telegram:201:2", True),
+                ReceiptEvidence(50_000, date(2026, 12, 2), "space"),
+            )
+            store.bind_message("telegram:201:301", saved.payment.id)
+            model = ScriptedModel(
+                _routing_call("new-route"),
+                Reply("Маршрут записан."),
+                _routing_call("same-source-retry"),
+                Reply("Маршрут уже записан."),
+                _routing_call("bank-reply"),
+                Reply("Это прямой перевод."),
+                Call(
+                    "record_allocation",
+                    {"lines": [{"purpose": "donation", "amount": 50_000}]},
+                    "allocate",
+                ),
+                Reply("Назначение записано."),
+            )
+            runtime = _routing_runtime(budget, store, model, TestReceiptReader())
+            bot = _routing_bot()
+            bot.send_message.return_value.message_id = 302
+            attempts = []
+            for _ in range(2):
+                await runtime.handle(private_update(3, "Другой перевод через посредника"), bot)
+                self.assertIn("payment", model.contexts[-1])
+                result = model.received_exchanges[-1][-1].result
+                self.assertEqual(Outcome.OK, result.outcome)
+                self.assertEqual("awaiting_space_transfer", result.data["status"])
+                attempts.append(result.data["route_id"])
+                self.assertIsNone(store.payment_for_message("telegram:201:3"))
+                self.assertIsNone(store.payment_for_message("telegram:201:103"))
+            self.assertEqual(attempts[0], attempts[1])
+            await runtime.handle(private_update(4, "Оформи через посредника", reply_to=301), bot)
+            self.assertEqual(
+                "direct_space_receipt", model.received_exchanges[-1][-1].result.data["reason"]
+            )
+            self.assertEqual((saved,), store.snapshot())
+            await runtime.handle(private_update(5, "Запиши старый платёж как донат"), bot)
+            self.assertEqual(Outcome.OK, model.received_exchanges[-1][-1].result.outcome)
+            self.assertEqual(saved.payment.id, store.payment_for_message("telegram:201:5"))
+            self.assertEqual(saved.payment.id, store.payment_for_message("telegram:201:105"))
+            self.assertEqual(
+                Purpose.DONATION, store.get(saved.payment.id).payment.candidate[0].purpose
+            )
+
+    async def test_telegram_reply_bound_to_bank_payment_cannot_create_intermediary_route(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            store, budget = _routing_fixture(path)
+            saved = budget.record_assertion(
+                BudgetTurn(201, "telegram:201:2", True),
+                ReceiptEvidence(50_000, date(2026, 12, 2), "space"),
+            )
+            store.bind_message("telegram:201:301", saved.payment.id)
+            model = ScriptedModel(
+                _routing_call("route-reply"),
+                Reply("Это прямой перевод."),
+            )
+            runtime = TelegramBudget(
+                budget, store, BudgetLoop(model, BUDGET_TOOLS), TestReceiptReader(), -100123, 202
+            )
+            bot = _routing_bot()
+            await runtime.handle(private_update(3, "Оформи через посредника", reply_to=301), bot)
+            self.assertIn("payment", model.contexts[0])
+            result = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, result.outcome)
+            self.assertEqual("direct_space_receipt", result.data["reason"])
+            self.assertEqual((saved,), store.snapshot())
+            with closing(sqlite3.connect(path)) as connection:
+                self.assertEqual(
+                    [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+                )
+
+    async def test_reply_only_telegram_turn_remembers_known_opaque_fingerprint_source(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            store, budget = _routing_fixture(path, 201, 205)
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [
+                _routing_receipt(),
+                {"status": "unavailable"},
+            ]
+            model = ScriptedModel(
+                Call("record_claim", {}, "known-file"),
+                Reply("Квитанция принята."),
+                Reply("Уточните назначение."),
+                _routing_call("retry-route"),
+                Reply("Это прямой перевод."),
+            )
+            runtime = _routing_runtime(budget, store, model, reader)
+            bot = _routing_bot()
+
+            await runtime.handle(_routing_photo(2, actor=201), bot)
+            (saved,) = store.snapshot()
+            await runtime.handle(_routing_photo(3, actor=205), bot)
+            self.assertEqual((), model.received_exchanges[-1])
+            self.assertEqual("unknown", model.contexts[-1]["receipt_destination"])
+            bot.get_file.side_effect = TelegramError("synthetic download failure")
+            await runtime.handle(_routing_photo(3, actor=205), bot)
+            rejected = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, rejected.outcome)
+            self.assertEqual("direct_space_receipt", rejected.data["reason"])
+            self.assertEqual((saved,), store.snapshot())
+            self.assertIsNone(store.payment_for_message("telegram:205:3"))
+            with closing(sqlite3.connect(path)) as connection:
+                self.assertEqual(
+                    [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+                )
 
     async def test_configured_expense_recorder_can_finish_receipt_after_clarifying(self) -> None:
         with TemporaryDirectory() as directory:

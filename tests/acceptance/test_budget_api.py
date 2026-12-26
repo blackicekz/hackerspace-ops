@@ -16,8 +16,10 @@ from hackerspace_backend.application.budget import (
     Budget,
     BudgetRoles,
     BudgetTurn,
+    DirectSpaceReceipt,
     ExpenseSourceConflict,
     InabilityReason,
+    IntermediaryTransfer,
     ReceiptEvidence,
     RecipientMismatch,
     RecipientUnknown,
@@ -476,6 +478,623 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual("@beneficiary", report.factual_rows[0].cells()[1])
         self.assertEqual({month: 25_000}, self.budget.contribution_history(beneficiary))
         self.assertEqual({}, self.budget.contribution_history(BudgetTurn(1, "check", True)))
+
+    def _route(
+        self,
+        turn: BudgetTurn,
+        *,
+        intermediary_id: int | None = 8,
+        reported_amount: str = "50000",
+        receipt_recipient_ref: str | None = None,
+        receipt_fingerprint: str | None = None,
+    ) -> IntermediaryTransfer:
+        return self.budget.record_intermediary(
+            turn,
+            intermediary_id=intermediary_id,
+            asset="KZT",
+            reported_amount=reported_amount,
+            period=None,
+            receipt_recipient_ref=receipt_recipient_ref,
+            receipt_fingerprint=receipt_fingerprint,
+        )
+
+    def test_direct_attachment_routing_survives_invalid_bridge_arguments(self) -> None:
+        accepted_facts: dict[str, Json] = {"recipient": "space-recipient"}
+        fingerprint = "direct-attachment-with-invalid-tool-period"
+        first = BudgetBridge(
+            self.budget, BudgetTurn(1, "recognised-first", True), accepted_facts, fingerprint
+        )
+        arguments: dict[str, Json] = {
+            "intermediary_id": 8,
+            "asset": "KZT",
+            "reported_amount": "50000",
+        }
+        invalid = Call(
+            "record_intermediary_transfer", {**arguments, "period": "2026-12"}, "invalid"
+        )
+        rejected = asyncio.run(first.execute(invalid))
+        self.assertEqual(Outcome.CLARIFY, rejected.outcome)
+        self.assertIn("2026-12", str(rejected.data["detail"]))
+        duplicate = BudgetBridge(
+            self.budget,
+            BudgetTurn(9, "unrecognised-copy", True),
+            {"status": "unavailable"},
+            fingerprint,
+        )
+        retry = asyncio.run(
+            duplicate.execute(Call("record_intermediary_transfer", arguments, "retry"))
+        )
+        self.assertEqual(Outcome.CLARIFY, retry.outcome)
+        self.assertEqual("direct_space_receipt", retry.data["reason"])
+        self.assertEqual((), self.store.snapshot())
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+            )
+
+    def test_trusted_recipient_without_fingerprint_blocks_only_the_same_source(self) -> None:
+        source = BudgetTurn(1, "direct-recipient-no-fingerprint", True)
+        bridge = BudgetBridge(self.budget, source, {"recipient": "space-recipient"})
+        self.assertEqual("space", asyncio.run(bridge.read_context())["receipt_destination"])
+        args: dict[str, Json] = {"intermediary_id": 8, "asset": "KZT", "reported_amount": "50000"}
+        invalid = Call("record_intermediary_transfer", {**args, "period": "2026-12"}, "invalid")
+        self.assertEqual(Outcome.CLARIFY, asyncio.run(bridge.execute(invalid)).outcome)
+        retry = asyncio.run(
+            BudgetBridge(self.budget, source).execute(
+                Call("record_intermediary_transfer", args, "retry")
+            )
+        )
+        self.assertEqual(Outcome.CLARIFY, retry.outcome)
+        self.assertEqual("direct_space_receipt", retry.data["reason"])
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(source)
+        unrelated = self._route(BudgetTurn(1, "independent-route", True))
+        self.assertEqual("independent-route", unrelated.source_ref)
+        self.assertEqual((), self.store.snapshot())
+
+    def test_backend_owns_direct_receipt_routing_for_intermediary_reports(self) -> None:
+        turn = BudgetTurn(1, "direct-backend", is_resident=True)
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(turn, intermediary_id=2, receipt_recipient_ref="8 (700) 123-45-67")
+        accepted = self._route(
+            BudgetTurn(1, "separate-intermediary-message", True),
+            intermediary_id=2,
+            receipt_recipient_ref="intermediary-account",
+        )
+        self.assertEqual(2, accepted.intermediary_id)
+        self.assertEqual((), self.store.snapshot())
+
+    def test_saved_direct_receipt_blocks_intermediary_without_attachment_facts(self) -> None:
+        turn = BudgetTurn(1, "recorded-direct-source", is_resident=True)
+        claim = self.budget.record_assertion(
+            turn, ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        )
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(turn, intermediary_id=2)
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(turn, intermediary_id=2, receipt_recipient_ref="intermediary-account")
+        self.assertEqual((claim,), self.store.snapshot())
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+            )
+
+    def test_direct_intermediary_validation_keeps_a_known_file_source(self) -> None:
+        saved = self.budget.record_assertion(
+            BudgetTurn(1, "first", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+            fingerprint="known-file",
+        )
+        turn = BudgetTurn(9, "opaque-copy", True)
+        with self.assertRaisesRegex(ValueError, "identify a known resident"):
+            self._route(turn, receipt_fingerprint="known-file", intermediary_id=None)
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(turn)
+        self.assertEqual((saved,), self.store.snapshot())
+
+    def test_observing_known_direct_file_marks_opaque_source_without_creating_a_claim(self) -> None:
+        evidence = ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        saved = self.budget.record_assertion(
+            BudgetTurn(1, "first", True), evidence, fingerprint="known-file"
+        )
+        for recipient, fingerprint in (
+            (None, "known-file"),
+            ("intermediary", "known-file"),
+            (None, "unknown-file"),
+        ):
+            with self.subTest(recipient=recipient, fingerprint=fingerprint):
+                turn = BudgetTurn(9, f"copy:{recipient}:{fingerprint}", True)
+                self.budget.observe_direct_attachment(turn, recipient, fingerprint)
+
+                def route(source: BudgetTurn) -> str:
+                    return self._route(source).source_ref
+
+                if fingerprint == "known-file":
+                    with self.assertRaises(DirectSpaceReceipt):
+                        route(turn)
+                else:
+                    self.assertEqual(turn.source_ref, route(turn))
+        self.assertEqual((saved,), self.store.snapshot())
+
+    def test_pending_payment_hint_does_not_mark_an_independent_route_as_direct(self) -> None:
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "bank", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+        )
+        hint = self.store.unambiguous_claim_for_actor(1)
+        self.assertEqual(claim.payment.id, hint)
+        contextual = BudgetTurn(1, "new-transfer", True, payment_id=hint, payment_is_hint=True)
+        self.budget.observe_direct_attachment(contextual, None, None)
+        first = self._route(contextual)
+        self.assertEqual(first, self._route(BudgetTurn(1, "new-transfer", True)))
+        self.assertEqual((claim,), self.store.snapshot())
+
+    def test_bound_direct_payment_blocks_route_but_bound_cash_does_not(self) -> None:
+        direct = self.budget.record_assertion(
+            BudgetTurn(1, "bank", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+        )
+        cash = self.budget.record_cash_claim(
+            BudgetTurn(1, "cash", True, local_date=self.payment_date), amount=5_000
+        )
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(BudgetTurn(1, "bank-reply", True, payment_id=direct.payment.id))
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(BudgetTurn(1, "bank-reply", True))
+        route = self._route(
+            BudgetTurn(1, "cash-reply", True, payment_id=cash.payment.id), reported_amount="5000"
+        )
+        self.assertEqual("cash-reply", route.source_ref)
+        self.assertEqual((direct, cash), self.store.snapshot())
+
+    def test_saved_direct_receipt_fingerprint_blocks_and_retires_an_intermediary_source(
+        self,
+    ) -> None:
+        forwarded = BudgetTurn(1, "forwarded-file", True)
+        unknown = self._route(forwarded, intermediary_id=2)
+        saved = self.budget.record_assertion(
+            BudgetTurn(1, "first-file", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+            fingerprint="trusted-synthetic-fingerprint",
+        )
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(
+                forwarded, intermediary_id=2, receipt_fingerprint="trusted-synthetic-fingerprint"
+            )
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(unknown.id)
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(forwarded, intermediary_id=2)
+        self.assertEqual((saved,), self.store.snapshot())
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+            )
+
+    def test_recognized_recipient_blocks_route_retries_before_a_claim_is_saved(self) -> None:
+        turn = BudgetTurn(1, "opaque-original-message", True)
+        route = self._route(turn)
+        fingerprint = "recognized-synthetic-space-file"
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(
+                turn, receipt_recipient_ref="space-recipient", receipt_fingerprint=fingerprint
+            )
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(route.id)
+        for source, attachment in [
+            (turn, None),
+            (BudgetTurn(1, "opaque-forward", True), fingerprint),
+        ]:
+            with self.subTest(source=source.source_ref), self.assertRaises(DirectSpaceReceipt):
+                self._route(source, receipt_fingerprint=attachment)
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(turn, receipt_fingerprint="unrelated-file")
+        accepted = self._route(
+            BudgetTurn(1, "different-transfer", True), receipt_fingerprint="unrelated-file"
+        )
+        self.assertEqual("different-transfer", accepted.source_ref)
+        self.assertEqual((), self.store.snapshot())
+
+    def test_recognized_direct_file_preserves_foreign_route_but_prevents_new_link(self) -> None:
+        fingerprint = "file-reported-by-different-resident"
+        foreign = BudgetTurn(1, "opaque-original-message", True)
+        route = self._route(foreign, receipt_fingerprint=fingerprint)
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(
+                BudgetTurn(9, "recognized-copy", True),
+                receipt_recipient_ref="space-recipient",
+                receipt_fingerprint=fingerprint,
+            )
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+        with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+            self.budget.record_assertion(
+                BudgetTurn(8, "unrelated-onward", True),
+                ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+                route_id=route.id,
+            )
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(foreign)
+        self.assertEqual((), self.store.snapshot())
+
+    def test_forbidden_receipt_actions_still_retain_trusted_file_routing_evidence(self) -> None:
+        route = self._route(BudgetTurn(1, "unrelated-intermediary-report", True))
+        evidence = ReceiptEvidence(
+            50_000, self.payment_date, "space-recipient", payer_label="Synthetic Payer"
+        )
+        actor = BudgetTurn(9, "recognised-direct-file", True)
+        for tool in ("link", "confirm", "intermediary"):
+            with self.subTest(tool=tool):
+                fingerprint = f"synthetic-file-{tool}"
+                with self.assertRaises(PermissionError):
+                    if tool == "link":
+                        self.budget.record_assertion(
+                            actor, evidence, route_id=route.id, fingerprint=fingerprint
+                        )
+                    elif tool == "confirm":
+                        self.budget.record_known_receipt(actor, evidence, fingerprint=fingerprint)
+                    else:
+                        self._route(
+                            BudgetTurn(9, "nonresident-attempt", False),
+                            receipt_recipient_ref="space-recipient",
+                            receipt_fingerprint=fingerprint,
+                        )
+                with self.assertRaises(DirectSpaceReceipt):
+                    self._route(
+                        BudgetTurn(1, f"opaque-reupload-{tool}", True),
+                        receipt_fingerprint=fingerprint,
+                    )
+                self.assertEqual((), self.store.snapshot())
+                self.assertEqual(route, self.store.get_intermediary(route.id))
+        # Verified routing facts about other files did not grant or revoke onward-link permission.
+        accepted = self.budget.record_assertion(
+            BudgetTurn(8, "genuine-onward-receipt", True),
+            evidence,
+            route_id=route.id,
+        )
+        self.assertEqual((accepted,), self.store.snapshot())
+
+    def test_conflicting_direct_claim_retains_routing_evidence_without_saving_payment(self) -> None:
+        fingerprint = "direct-file-previously-opaque"
+        route = self._route(
+            BudgetTurn(1, "opaque-original-message", True), receipt_fingerprint=fingerprint
+        )
+        evidence = ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+            self.budget.record_assertion(
+                BudgetTurn(9, "recognized-copy", True),
+                evidence,
+                fingerprint=fingerprint,
+            )
+        self.assertEqual((), self.store.snapshot())
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(BudgetTurn(9, "opaque-reupload", True), receipt_fingerprint=fingerprint)
+        with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+            self.budget.record_assertion(
+                BudgetTurn(8, "unrelated-onward", True),
+                evidence,
+                route_id=route.id,
+            )
+        self.assertEqual((), self.store.snapshot())
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+
+    def test_conflicting_known_receipt_retains_routing_evidence_but_rolls_back_confirmation(
+        self,
+    ) -> None:
+        evidence = ReceiptEvidence(
+            50_000,
+            self.payment_date,
+            "space-recipient",
+            "test-bank-ref",
+            "Synthetic Payer",
+        )
+        claim = self.budget.record_assertion(BudgetTurn(9, "claim-before-file", True), evidence)
+        fingerprint = "direct-file-previously-opaque"
+        route = self._route(
+            BudgetTurn(1, "opaque-original-message", True), receipt_fingerprint=fingerprint
+        )
+        with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+            self.budget.record_known_receipt(
+                BudgetTurn(2, "recognized-copy", True),
+                evidence,
+                fingerprint=fingerprint,
+            )
+        self.assertEqual(
+            ReceiptStatus.CLAIMED, self.store.get(claim.payment.id).payment.decision.status
+        )
+        self.assertEqual((claim,), self.store.snapshot())
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(BudgetTurn(9, "opaque-reupload", True), receipt_fingerprint=fingerprint)
+
+    def test_unrelated_submitter_cannot_route_a_matched_bank_receipt_after_manual_review(
+        self,
+    ) -> None:
+        evidence = ReceiptEvidence(50_000, self.payment_date, "space-recipient", "test-bank-ref")
+        claim = self.budget.record_assertion(BudgetTurn(1, "original-claim", True), evidence)
+        fingerprint = "matching-receipt-from-another-submitter"
+        with self.assertRaisesRegex(ValueError, "transaction requires manual reconciliation"):
+            self.budget.record_assertion(
+                BudgetTurn(9, "recognized-copy", True),
+                evidence,
+                fingerprint=fingerprint,
+            )
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(BudgetTurn(9, "opaque-reupload", True), receipt_fingerprint=fingerprint)
+        self.assertEqual((claim,), self.store.snapshot())
+
+    def test_not_received_stays_final_but_matched_receipt_file_cannot_be_routed(self) -> None:
+        evidence = ReceiptEvidence(
+            50_000,
+            self.payment_date,
+            "space-recipient",
+            "test-bank-ref",
+            "Synthetic Payer",
+        )
+        claim = self.budget.record_assertion(BudgetTurn(1, "claim-before-file", True), evidence)
+        saved = self.budget.record_receipt_decision(
+            BudgetTurn(2, "not-received", payment_id=claim.payment.id),
+            ReceiptStatus.NOT_RECEIVED,
+        )
+        fingerprint = "late-synthetic-direct-file"
+        with self.assertRaisesRegex(ValueError, "changing a final receipt decision"):
+            self.budget.record_known_receipt(
+                BudgetTurn(2, "recognized-copy", True),
+                evidence,
+                fingerprint=fingerprint,
+            )
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(BudgetTurn(1, "opaque-reupload", True), receipt_fingerprint=fingerprint)
+        self.assertEqual((saved,), self.store.snapshot())
+        self.assertEqual(ReceiptStatus.NOT_RECEIVED, saved.payment.decision.status)
+        self.assertEqual(0, saved.payment.cash_amount)
+
+    def test_recognized_recipient_also_reconciles_a_stored_direct_fingerprint(self) -> None:
+        provisional_source = BudgetTurn(1, "file-not-downloaded", True)
+        route = self._route(provisional_source)
+        fingerprint = "same-synthetic-file"
+        saved = self.budget.record_assertion(
+            BudgetTurn(1, "saved-direct-file", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+            fingerprint=fingerprint,
+        )
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(
+                provisional_source,
+                receipt_recipient_ref="space-recipient",
+                receipt_fingerprint=fingerprint,
+            )
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(route.id)
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(provisional_source)
+        self.assertEqual((saved,), self.store.snapshot())
+
+    def test_source_replay_binds_direct_fingerprint_before_intermediary_retry(self) -> None:
+        direct = BudgetTurn(1, "direct-before-file", True)
+        opaque = BudgetTurn(1, "unknown-file", True)
+        evidence = ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        saved = self.budget.record_assertion(direct, evidence)
+        fingerprint = "shared-synthetic-bytes"
+        route = self._route(opaque, receipt_fingerprint=fingerprint)
+        self.assertEqual(
+            saved,
+            self.budget.record_assertion(direct, evidence, fingerprint=fingerprint),
+        )
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(route.id)
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(opaque, receipt_fingerprint=fingerprint)
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(opaque)
+        self.assertEqual((saved,), self.store.snapshot())
+
+    def test_same_source_known_receipt_can_bind_a_file_without_confirming_the_claim(self) -> None:
+        direct = BudgetTurn(2, "direct-before-file", True)
+        opaque = BudgetTurn(2, "unknown-file", True)
+        evidence = ReceiptEvidence(
+            50_000, self.payment_date, "space-recipient", payer_label="Synthetic Payer"
+        )
+        saved = self.budget.record_assertion(direct, evidence)
+        route = self._route(opaque, receipt_fingerprint="same-synthetic-file")
+        replay = self.budget.record_known_receipt(
+            direct, evidence, fingerprint="same-synthetic-file"
+        )
+        self.assertEqual(saved, replay)
+        self.assertEqual(ReceiptStatus.CLAIMED, replay.payment.decision.status)
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(route.id)
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(opaque)
+        self.assertEqual((saved,), self.store.snapshot())
+
+    def test_mismatched_source_replay_does_not_bind_unrelated_attachment(self) -> None:
+        direct = BudgetTurn(1, "direct-before-file", True)
+        opaque = BudgetTurn(1, "unknown-file", True)
+        saved = self.budget.record_assertion(
+            direct, ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        )
+        fingerprint = "different-synthetic-bytes"
+        route = self._route(opaque, reported_amount="25000", receipt_fingerprint=fingerprint)
+        self.assertEqual(
+            saved,
+            self.budget.record_assertion(
+                direct,
+                ReceiptEvidence(25_000, self.payment_date, "space-recipient"),
+                fingerprint=fingerprint,
+            ),
+        )
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(
+                BudgetTurn(1, "different-file-forward", True),
+                reported_amount="25000",
+                receipt_fingerprint=fingerprint,
+            )
+        self.assertEqual((saved,), self.store.snapshot())
+        separate = self.budget.record_assertion(
+            BudgetTurn(1, "correct-source-for-other-receipt", True),
+            ReceiptEvidence(25_000, self.payment_date, "space-recipient"),
+            fingerprint=fingerprint,
+        )
+        self.assertNotEqual(saved.payment.id, separate.payment.id)
+
+    def test_direct_file_with_conflicting_bank_evidence_is_not_bound_or_routable(self) -> None:
+        saved = self.budget.record_assertion(
+            BudgetTurn(1, "first-claim", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient", "reference"),
+        )
+        fingerprint = "direct-file-with-different-amount"
+        with self.assertRaisesRegex(ValueError, "transaction requires manual reconciliation"):
+            self.budget.record_assertion(
+                BudgetTurn(1, "conflicting-bank-details", True),
+                ReceiptEvidence(25_000, self.payment_date, "space-recipient", "reference"),
+                fingerprint=fingerprint,
+            )
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(
+                BudgetTurn(9, "opaque-reupload", True),
+                reported_amount="25000",
+                receipt_fingerprint=fingerprint,
+            )
+        self.assertEqual((saved,), self.store.snapshot())
+
+    def test_source_replay_cannot_reassign_a_fingerprint_from_another_receipt(self) -> None:
+        first = BudgetTurn(1, "direct-before-file", True)
+        second = BudgetTurn(1, "other-direct-file", True)
+        evidence = ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        saved = self.budget.record_assertion(first, evidence)
+        other = self.budget.record_assertion(second, evidence, fingerprint="other-payment-file")
+        self.assertNotEqual(saved.payment.id, other.payment.id)
+        with self.assertRaisesRegex(ValueError, "receipt identifiers point to different payments"):
+            self.budget.record_assertion(first, evidence, fingerprint="other-payment-file")
+        self.assertEqual(
+            other,
+            self.budget.record_assertion(
+                BudgetTurn(1, "copied-other-file", True), evidence, fingerprint="other-payment-file"
+            ),
+        )
+        self.assertEqual(saved, self.store.get(saved.payment.id))
+
+    def test_intermediary_replay_records_only_first_available_fingerprint(self) -> None:
+        turn = BudgetTurn(1, "initial-route", True)
+
+        def replay(file: str | None = None) -> str:
+            return self._route(turn, receipt_fingerprint=file).id
+
+        route_id = replay()
+        self.assertEqual(route_id, replay("first-file"))
+        self.assertEqual(route_id, replay("later-file"))
+        evidence = ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        self.budget.record_assertion(
+            BudgetTurn(1, "later-copy", True), evidence, fingerprint="later-file"
+        )
+        self.assertEqual(route_id, self.store.get_intermediary(route_id).id)
+        self.budget.record_assertion(
+            BudgetTurn(1, "first-copy", True), evidence, fingerprint="first-file"
+        )
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(route_id)
+
+    def test_recognized_file_replaces_an_unlinked_route_from_a_different_source(self) -> None:
+        fingerprint = "synthetic-shared-file"
+        unknown = self._route(
+            BudgetTurn(1, "opaque-first-file", True), receipt_fingerprint=fingerprint
+        )
+        saved = self.budget.record_assertion(
+            BudgetTurn(1, "recognized-forward", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+            fingerprint=fingerprint,
+        )
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(unknown.id)
+        with self.assertRaises(KeyError):
+            self.budget.record_assertion(
+                BudgetTurn(8, "unrelated-onward-file", True),
+                ReceiptEvidence(25_000, self.payment_date, "space-recipient", "unrelated-bank"),
+                route_id=unknown.id,
+            )
+        self.assertEqual((saved,), self.store.snapshot())
+
+    def test_recognized_file_does_not_remove_a_linked_route_at_a_different_source(self) -> None:
+        fingerprint = "synthetic-linked-file"
+        route = self._route(
+            BudgetTurn(1, "opaque-linked-file", True), receipt_fingerprint=fingerprint
+        )
+        linked = self.budget.record_assertion(
+            BudgetTurn(8, "valid-onward-file", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient", "onward-bank"),
+            route_id=route.id,
+            fingerprint="separate-file",
+        )
+        with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+            self.budget.record_assertion(
+                BudgetTurn(1, "recognized-linked-forward", True),
+                ReceiptEvidence(50_000, self.payment_date, "space-recipient", "another-bank"),
+                fingerprint=fingerprint,
+            )
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+        self.assertEqual((linked,), self.store.snapshot())
+
+    def test_direct_receipt_replaces_earlier_unlinked_route_for_the_same_source(self) -> None:
+        turn = BudgetTurn(1, "reclassified-source", is_resident=True)
+        provisional = self._route(turn, intermediary_id=2)
+        with self.assertRaises(RecipientMismatch):
+            self.budget.record_assertion(
+                turn, ReceiptEvidence(50_000, self.payment_date, "not-the-space")
+            )
+        self.assertEqual(provisional, self.store.get_intermediary(provisional.id))
+        actual = self.budget.record_assertion(
+            turn, ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        )
+        self.assertEqual((actual,), self.store.snapshot())
+        self.assertEqual(50_000, actual.payment.plan_amount)
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(provisional.id)
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(turn, intermediary_id=2)
+
+    def test_same_source_cash_replay_does_not_remove_an_unlinked_route(self) -> None:
+        turn = BudgetTurn(1, "cash-and-route", is_resident=True, local_date=self.payment_date)
+        cash = self.budget.record_cash_claim(turn, amount=50_000)
+        route = self._route(turn, intermediary_id=2)
+        reclassified = self.budget.record_assertion(
+            turn, ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        )
+        self.assertEqual(cash, reclassified)
+        self.assertTrue(reclassified.evidence.cash_handover)
+        self.assertEqual((cash,), self.store.snapshot())
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+
+    def test_cash_replay_retains_direct_routing_without_binding_the_file_to_cash(self) -> None:
+        turn = BudgetTurn(1, "cash-before-file", True, local_date=self.payment_date)
+        cash = self.budget.record_cash_claim(turn, amount=40_000)
+        bank = ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        fingerprint = "direct-file-at-cash-source"
+        self.assertEqual(cash, self.budget.record_assertion(turn, bank, fingerprint=fingerprint))
+        forwarded = BudgetTurn(9, "another-residents-reupload", True)
+        with self.assertRaises(DirectSpaceReceipt):
+            self._route(forwarded, receipt_fingerprint=fingerprint)
+        self.assertEqual((cash,), self.store.snapshot())
+        distinct = self.budget.record_assertion(forwarded, bank, fingerprint=fingerprint)
+        self.assertNotEqual(cash.payment.id, distinct.payment.id)
+        self.assertEqual(bank, distinct.evidence)
+        self.assertEqual(cash, self.store.get(cash.payment.id))
+
+    def test_direct_receipt_does_not_replace_an_intermediary_with_an_onward_receipt(self) -> None:
+        turn = BudgetTurn(1, "linked-route-source", is_resident=True)
+        route = self._route(turn, intermediary_id=2)
+        onward = self.budget.record_assertion(
+            BudgetTurn(2, "separate-onward-source", is_resident=True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient", "onward"),
+            route_id=route.id,
+        )
+        with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+            self.budget.record_assertion(
+                turn, ReceiptEvidence(50_000, self.payment_date, "space-recipient", "other")
+            )
+        self.assertEqual((onward,), self.store.snapshot())
+        self.assertEqual(route, self.store.get_intermediary(route.id))
 
     def test_receipt_for_configured_recipient_cannot_create_intermediary_route(self) -> None:
         async def replay() -> None:

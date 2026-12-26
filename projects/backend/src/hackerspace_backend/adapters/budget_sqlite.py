@@ -10,6 +10,7 @@ from hackerspace_backend.application.budget import (
     AdminNotification,
     AllocationEditSource,
     BudgetCase,
+    DirectSpaceReceipt,
     ExpenseSourceConflict,
     InabilityReason,
     IntermediaryTransfer,
@@ -33,6 +34,17 @@ from hackerspace_backend.domain.budget_refund import (
 )
 
 CHAT_HISTORY_LIMIT = 30
+
+
+class _ReceiptConflictWithRoutingEvidence(ValueError):
+    def __init__(
+        self,
+        fingerprint: str | None,
+        message: str = "existing intermediary route requires manual reconciliation",
+    ) -> None:
+        super().__init__(message)
+        self.fingerprint = fingerprint
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS budget_chat_message (
@@ -93,9 +105,21 @@ CREATE TABLE IF NOT EXISTS budget_intermediary (
     period TEXT,
     case_id TEXT UNIQUE REFERENCES budget_case(id)
 );
+CREATE TABLE IF NOT EXISTS budget_intermediary_attachment (
+    route_id TEXT PRIMARY KEY REFERENCES budget_intermediary(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS budget_intermediary_attachment_fingerprint
+ON budget_intermediary_attachment(fingerprint);
 CREATE TABLE IF NOT EXISTS budget_receipt_fingerprint (
     fingerprint TEXT PRIMARY KEY,
     case_id TEXT NOT NULL REFERENCES budget_case(id)
+);
+CREATE TABLE IF NOT EXISTS budget_direct_route_source (
+    source_ref TEXT PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS budget_direct_route_fingerprint (
+    fingerprint TEXT PRIMARY KEY
 );
 CREATE TABLE IF NOT EXISTS budget_claim_source (
     source_ref TEXT PRIMARY KEY,
@@ -265,25 +289,154 @@ class SqliteBudgetStore:
         finally:
             connection.close()
 
-    def record_intermediary(self, transfer: IntermediaryTransfer) -> IntermediaryTransfer:
+    def record_intermediary(
+        self,
+        transfer: IntermediaryTransfer,
+        *,
+        receipt_fingerprint: str | None = None,
+        bound_payment_id: str | None = None,
+    ) -> IntermediaryTransfer:
         with self._connection(write=True) as connection:
-            connection.execute(
-                "INSERT INTO budget_intermediary VALUES (?, ?, ?, ?, ?, ?, ?, NULL) "
-                "ON CONFLICT (source_ref) DO NOTHING",
-                (
-                    transfer.id,
-                    transfer.source_ref,
-                    transfer.resident_id,
-                    transfer.intermediary_id,
-                    transfer.asset,
-                    transfer.reported_amount,
-                    transfer.period.isoformat() if transfer.period else None,
-                ),
+            if not self._reconcile_direct_route(
+                connection,
+                transfer.source_ref,
+                transfer.resident_id,
+                receipt_fingerprint,
+                bound_payment_id,
+            ):
+                return self._save_intermediary(connection, transfer, receipt_fingerprint)
+        # Commit the routing fact even when the caller receives a refusal.
+        raise DirectSpaceReceipt("the source or attachment identifies a direct receipt")
+
+    def remember_direct_route(
+        self,
+        source_ref: str,
+        resident_id: int,
+        fingerprint: str | None,
+        *,
+        retire_provisional: bool = True,
+    ) -> None:
+        with self._connection(write=True) as connection:
+            self._retain_direct_routing_evidence(
+                connection,
+                source_ref,
+                resident_id,
+                fingerprint,
+                retire_provisional=retire_provisional,
             )
-            row = connection.execute(
-                "SELECT id FROM budget_intermediary WHERE source_ref = ?", (transfer.source_ref,)
-            ).fetchone()
-            return self._read_intermediary(connection, str(row[0]))
+
+    def remember_known_direct_source(
+        self,
+        source_ref: str,
+        resident_id: int,
+        fingerprint: str | None,
+        bound_payment_id: str | None,
+    ) -> None:
+        with self._connection(write=True) as connection:
+            self._reconcile_direct_route(
+                connection,
+                source_ref,
+                resident_id,
+                fingerprint,
+                bound_payment_id,
+                retire_provisional=False,
+            )
+
+    def _reconcile_direct_route(
+        self,
+        connection: sqlite3.Connection,
+        source_ref: str,
+        resident_id: int,
+        fingerprint: str | None,
+        bound_payment_id: str | None,
+        *,
+        retire_provisional: bool = True,
+    ) -> bool:
+        direct_file = connection.execute(
+            "SELECT 1 FROM budget_direct_route_fingerprint WHERE fingerprint = ? "
+            "UNION ALL SELECT 1 FROM budget_receipt_fingerprint AS file "
+            "JOIN budget_case AS receipt ON receipt.id = file.case_id "
+            "WHERE file.fingerprint = ? AND receipt.cash_handover = 0",
+            (fingerprint, fingerprint),
+        ).fetchone()
+        direct_source = connection.execute(
+            "SELECT 1 FROM budget_direct_route_source WHERE source_ref = ? "
+            "UNION ALL SELECT 1 FROM budget_claim_source AS claim "
+            "JOIN budget_case AS receipt ON receipt.id = claim.case_id "
+            "WHERE claim.source_ref = ? AND receipt.cash_handover = 0 "
+            "UNION ALL SELECT 1 FROM budget_case WHERE id = ? AND cash_handover = 0",
+            (source_ref, source_ref, bound_payment_id),
+        ).fetchone()
+        if direct_file is None and direct_source is None:
+            return False
+        self._retain_direct_routing_evidence(
+            connection,
+            source_ref,
+            resident_id,
+            fingerprint if direct_file is not None else None,
+            retire_provisional=retire_provisional,
+        )
+        return True
+
+    @staticmethod
+    def _retain_direct_routing_evidence(
+        connection: sqlite3.Connection,
+        source_ref: str,
+        resident_id: int,
+        fingerprint: str | None,
+        *,
+        retire_provisional: bool = True,
+    ) -> None:
+        connection.execute(
+            "INSERT OR IGNORE INTO budget_direct_route_source VALUES (?)", (source_ref,)
+        )
+        if fingerprint is not None:
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_direct_route_fingerprint VALUES (?)", (fingerprint,)
+            )
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_direct_route_source "
+                "SELECT source_ref FROM budget_intermediary AS route "
+                "JOIN budget_intermediary_attachment AS file ON file.route_id = route.id "
+                "WHERE file.fingerprint = ?",
+                (fingerprint,),
+            )
+        if retire_provisional:
+            connection.execute(
+                "DELETE FROM budget_intermediary WHERE resident_id = ? AND case_id IS NULL AND ("
+                "source_ref = ? OR id IN (SELECT route_id FROM budget_intermediary_attachment "
+                "WHERE fingerprint = ?))",
+                (resident_id, source_ref, fingerprint),
+            )
+
+    def _save_intermediary(
+        self,
+        connection: sqlite3.Connection,
+        transfer: IntermediaryTransfer,
+        fingerprint: str | None,
+    ) -> IntermediaryTransfer:
+        connection.execute(
+            "INSERT INTO budget_intermediary VALUES (?, ?, ?, ?, ?, ?, ?, NULL) "
+            "ON CONFLICT (source_ref) DO NOTHING",
+            (
+                transfer.id,
+                transfer.source_ref,
+                transfer.resident_id,
+                transfer.intermediary_id,
+                transfer.asset,
+                transfer.reported_amount,
+                transfer.period.isoformat() if transfer.period else None,
+            ),
+        )
+        (route_id,) = connection.execute(
+            "SELECT id FROM budget_intermediary WHERE source_ref = ?", (transfer.source_ref,)
+        ).fetchone()
+        if fingerprint is not None:
+            connection.execute(
+                "INSERT OR IGNORE INTO budget_intermediary_attachment VALUES (?, ?)",
+                (route_id, fingerprint),
+            )
+        return self._read_intermediary(connection, str(route_id))
 
     def get_intermediary(self, transfer_id: str) -> IntermediaryTransfer:
         with self._connection() as connection:
@@ -311,18 +464,105 @@ class SqliteBudgetStore:
             date.fromisoformat(period) if period is not None else None,
         )
 
+    @staticmethod
+    def _replace_provisional_routes(
+        connection: sqlite3.Connection,
+        source: str,
+        submitter: int,
+        onward_route_id: str | None,
+        fingerprint: str | None,
+    ) -> None:
+        routes = connection.execute(
+            "SELECT id, resident_id, case_id, source_ref FROM budget_intermediary "
+            "WHERE source_ref = ? OR id IN "
+            "(SELECT route_id FROM budget_intermediary_attachment WHERE fingerprint = ?)",
+            (source, fingerprint),
+        ).fetchall()
+        if any(
+            owner != submitter or linked_receipt is not None or route_id == onward_route_id
+            for route_id, owner, linked_receipt, _ in routes
+        ):
+            raise _ReceiptConflictWithRoutingEvidence(fingerprint)
+        connection.executemany(
+            "INSERT OR IGNORE INTO budget_direct_route_source VALUES (?)",
+            ((route[3],) for route in routes),
+        )
+        connection.executemany(
+            "DELETE FROM budget_intermediary WHERE id = ?", ((route[0],) for route in routes)
+        )
+
+    @staticmethod
+    def _bind_receipt_fingerprint(
+        connection: sqlite3.Connection, fingerprint: str | None, payment_id: str
+    ) -> None:
+        if fingerprint is None:
+            return
+        connection.execute(
+            "INSERT OR IGNORE INTO budget_receipt_fingerprint VALUES (?, ?)",
+            (fingerprint, payment_id),
+        )
+        (owner,) = connection.execute(
+            "SELECT case_id FROM budget_receipt_fingerprint WHERE fingerprint = ?", (fingerprint,)
+        ).fetchone()
+        if owner != payment_id:
+            raise ValueError("receipt identifiers point to different payments")
+
+    @contextmanager
+    def _claim_connection(self, case: BudgetCase) -> Iterator[sqlite3.Connection]:
+        conflict: _ReceiptConflictWithRoutingEvidence | None = None
+        with self._connection(write=True) as connection:
+            connection.execute("SAVEPOINT receipt_claim")
+            try:
+                yield connection
+            except _ReceiptConflictWithRoutingEvidence as error:
+                # Keep the same write lock while rolling back the ledger, not the routing fact.
+                connection.execute("ROLLBACK TO receipt_claim")
+                conflict = error
+                if not case.evidence.cash_handover and case.evidence.recipient_ref is not None:
+                    self._retain_direct_routing_evidence(
+                        connection,
+                        case.payment.decision.source_ref,
+                        case.submitted_by,
+                        error.fingerprint,
+                        retire_provisional=False,
+                    )
+            connection.execute("RELEASE receipt_claim")
+        if conflict is not None:
+            raise conflict
+
     def record_claim(
         self, case: BudgetCase, *, route_id: str | None = None, fingerprint: str | None = None
     ) -> BudgetCase:
         evidence = case.evidence
         source = case.payment.decision.source_ref
-        with self._connection(write=True) as connection:
+        submitter = case.submitted_by
+        with self._claim_connection(case) as connection:
             matched = connection.execute(
                 "SELECT case_id FROM budget_claim_source WHERE source_ref = ?", (source,)
             ).fetchone()
             if matched is not None:
                 existing = self._read(connection, str(matched[0]))
-                self._check_route(connection, route_id, existing.payment.id)
+                verified_fingerprint = (
+                    fingerprint if self._same_receipt(existing.evidence, evidence) else None
+                )
+                self._check_route(connection, route_id, existing.payment.id, fingerprint)
+                if not evidence.cash_handover and not existing.evidence.cash_handover:
+                    self._bind_receipt_fingerprint(
+                        connection, verified_fingerprint, existing.payment.id
+                    )
+                    self._replace_provisional_routes(
+                        connection, source, submitter, route_id, verified_fingerprint
+                    )
+                if (
+                    verified_fingerprint is None
+                    and fingerprint is not None
+                    and not evidence.cash_handover
+                    and evidence.recipient_ref is not None
+                ):
+                    # A direct attachment is not necessarily evidence for the case at this source.
+                    self._retain_direct_routing_evidence(
+                        connection, source, submitter, fingerprint, retire_provisional=False
+                    )
                 return existing
 
             matched = connection.execute(
@@ -340,18 +580,27 @@ class SqliteBudgetStore:
                 existing = self._read(connection, str(matched[0]))
                 decision = case.payment.decision
                 known_receipt = decision.status is ReceiptStatus.CONFIRMED
-                if not self._same_receipt(existing.evidence, evidence) or (
+                if not self._same_receipt(existing.evidence, evidence):
+                    message = "existing transaction requires manual reconciliation"
+                    if fingerprint is not None:
+                        raise _ReceiptConflictWithRoutingEvidence(fingerprint, message)
+                    raise ValueError(message)
+                if (
                     not known_receipt
                     and existing.submitted_by != case.submitted_by
                     and not existing.credits(case.submitted_by)
                 ):
-                    raise ValueError("existing transaction requires manual reconciliation")
-                self._check_route(connection, route_id, existing.payment.id)
+                    raise _ReceiptConflictWithRoutingEvidence(
+                        fingerprint, "existing transaction requires manual reconciliation"
+                    )
+                self._check_route(connection, route_id, existing.payment.id, fingerprint)
                 if known_receipt and existing.payment.decision.status is ReceiptStatus.CLAIMED:
                     existing = replace(existing, payment=existing.payment.decide(decision))
                     self._write_payment(connection, existing.payment)
                 if known_receipt and existing.payment.decision.status is ReceiptStatus.NOT_RECEIVED:
-                    raise ValueError("changing a final receipt decision requires manual review")
+                    raise _ReceiptConflictWithRoutingEvidence(
+                        fingerprint, "changing a final receipt decision requires manual review"
+                    )
                 case = existing
             else:
                 connection.execute(
@@ -370,25 +619,42 @@ class SqliteBudgetStore:
                 )
                 self._write_payment(connection, case.payment)
                 if route_id is not None:
+                    if (
+                        connection.execute(
+                            "SELECT 1 FROM budget_intermediary AS route "
+                            "JOIN budget_direct_route_source AS direct USING (source_ref) "
+                            "WHERE route.id = ?",
+                            (route_id,),
+                        ).fetchone()
+                        is not None
+                    ):
+                        raise _ReceiptConflictWithRoutingEvidence(fingerprint)
                     linked = connection.execute(
                         "UPDATE budget_intermediary SET case_id = ? "
                         "WHERE id = ? AND case_id IS NULL",
                         (case.payment.id, route_id),
                     )
                     if linked.rowcount != 1:
-                        raise ValueError("intermediary route already has a different space receipt")
+                        raise _ReceiptConflictWithRoutingEvidence(
+                            fingerprint, "intermediary route already has a different space receipt"
+                        )
             connection.execute(
                 "INSERT INTO budget_claim_source VALUES (?, ?)", (source, case.payment.id)
             )
-            if fingerprint is not None:
-                connection.execute(
-                    "INSERT OR IGNORE INTO budget_receipt_fingerprint VALUES (?, ?)",
-                    (fingerprint, case.payment.id),
+            self._bind_receipt_fingerprint(connection, fingerprint, case.payment.id)
+            if not evidence.cash_handover and not case.evidence.cash_handover:
+                self._replace_provisional_routes(
+                    connection, source, submitter, route_id, fingerprint
                 )
             return case
 
     @staticmethod
-    def _check_route(connection: sqlite3.Connection, route_id: str | None, payment_id: str) -> None:
+    def _check_route(
+        connection: sqlite3.Connection,
+        route_id: str | None,
+        payment_id: str,
+        fingerprint: str | None,
+    ) -> None:
         if (
             route_id is not None
             and connection.execute(
@@ -397,7 +663,9 @@ class SqliteBudgetStore:
             ).fetchone()
             is None
         ):
-            raise ValueError("existing receipt needs manual reconciliation with the route")
+            raise _ReceiptConflictWithRoutingEvidence(
+                fingerprint, "existing receipt needs manual reconciliation with the route"
+            )
 
     @staticmethod
     def _same_receipt(original: ReceiptEvidence, repeated: ReceiptEvidence) -> bool:

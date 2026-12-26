@@ -44,6 +44,12 @@ class BudgetTurn:
     payment_id: str | None = None
     local_date: date | None = None
     actor_label: str | None = None
+    payment_is_hint: bool = False
+
+    @property
+    def bound_payment_id(self) -> str | None:
+        """A pending-case suggestion is not evidence about this message's transfer."""
+        return None if self.payment_is_hint else self.payment_id
 
 
 @dataclass(frozen=True)
@@ -127,7 +133,30 @@ class BudgetRepository(Protocol):
 
     def contribution_history(self, resident_id: str) -> dict[date, int]: ...
 
-    def record_intermediary(self, transfer: IntermediaryTransfer) -> IntermediaryTransfer: ...
+    def record_intermediary(
+        self,
+        transfer: IntermediaryTransfer,
+        *,
+        receipt_fingerprint: str | None = None,
+        bound_payment_id: str | None = None,
+    ) -> IntermediaryTransfer: ...
+
+    def remember_direct_route(
+        self,
+        source_ref: str,
+        resident_id: int,
+        fingerprint: str | None,
+        *,
+        retire_provisional: bool = True,
+    ) -> None: ...
+
+    def remember_known_direct_source(
+        self,
+        source_ref: str,
+        resident_id: int,
+        fingerprint: str | None,
+        bound_payment_id: str | None,
+    ) -> None: ...
 
     def get_intermediary(self, transfer_id: str) -> IntermediaryTransfer: ...
 
@@ -174,6 +203,10 @@ class BudgetNotifications(Protocol):
     def record_once(self, notification: AdminNotification) -> None: ...
 
 
+class DirectSpaceReceipt(ValueError):
+    """A receipt to a space recipient cannot be reported as an intermediary transfer."""
+
+
 class RecipientUnknown(ValueError):
     pass
 
@@ -215,6 +248,18 @@ class Budget:
     def is_configured_recipient(self, recipient: str) -> bool:
         return _recipient_key(recipient) in self._recipient_refs
 
+    def observe_direct_attachment(
+        self, turn: BudgetTurn, recipient_ref: str | None, fingerprint: str | None
+    ) -> None:
+        if recipient_ref and self.is_configured_recipient(recipient_ref):
+            self._repository.remember_direct_route(
+                turn.source_ref, turn.actor_id, fingerprint, retire_provisional=False
+            )
+        elif fingerprint is not None or turn.bound_payment_id is not None:
+            self._repository.remember_known_direct_source(
+                turn.source_ref, turn.actor_id, fingerprint, turn.bound_payment_id
+            )
+
     def record_intermediary(
         self,
         turn: BudgetTurn,
@@ -224,9 +269,17 @@ class Budget:
         asset: str,
         reported_amount: str,
         period: date | None,
+        receipt_recipient_ref: str | None = None,
+        receipt_fingerprint: str | None = None,
     ) -> IntermediaryTransfer:
+        self.observe_direct_attachment(turn, receipt_recipient_ref, receipt_fingerprint)
         if not turn.is_resident:
             self._forbid(turn)
+        if receipt_recipient_ref and self.is_configured_recipient(receipt_recipient_ref):
+            self._repository.remember_direct_route(
+                turn.source_ref, turn.actor_id, receipt_fingerprint
+            )
+            raise DirectSpaceReceipt("record the receipt as a direct transfer to the space")
         if intermediary_id is not None and intermediary_username is not None:
             raise ValueError("provide one intermediary reference")
         if intermediary_username is not None:
@@ -244,7 +297,9 @@ class Budget:
                 asset,
                 reported_amount,
                 period,
-            )
+            ),
+            receipt_fingerprint=receipt_fingerprint,
+            bound_payment_id=turn.bound_payment_id,
         )
 
     def record_cash_claim(
@@ -275,6 +330,8 @@ class Budget:
         route_id: str | None = None,
         fingerprint: str | None = None,
     ) -> BudgetCase:
+        if fingerprint is not None and not evidence.cash_handover:
+            self.observe_direct_attachment(turn, evidence.recipient_ref, fingerprint)
         if turn.local_date is not None and evidence.paid_on > turn.local_date:
             raise ValueError("payment date cannot be in the future")
         if evidence.cash_handover:
@@ -311,6 +368,8 @@ class Budget:
     def record_known_receipt(
         self, turn: BudgetTurn, evidence: ReceiptEvidence, *, fingerprint: str | None = None
     ) -> BudgetCase:
+        if fingerprint is not None and not evidence.cash_handover:
+            self.observe_direct_attachment(turn, evidence.recipient_ref, fingerprint)
         self._require_accountant(turn)
         if turn.payment_id is not None:
             raise ValueError("confirm the selected payment instead of creating a receipt")
