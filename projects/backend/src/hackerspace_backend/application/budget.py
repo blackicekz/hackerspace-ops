@@ -266,8 +266,8 @@ class Budget:
         receipt_recipient_ref: str | None = None,
         receipt_fingerprint: str | None = None,
     ) -> IntermediaryTransfer:
+        self.observe_direct_attachment(turn, receipt_recipient_ref, receipt_fingerprint)
         if not turn.is_resident:
-            self.observe_direct_attachment(turn, receipt_recipient_ref, receipt_fingerprint)
             self._forbid(turn)
         if receipt_recipient_ref and self.is_configured_recipient(receipt_recipient_ref):
             self._repository.remember_direct_route(
