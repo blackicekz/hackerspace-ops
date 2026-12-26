@@ -738,6 +738,67 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((), store.snapshot())
             bot.send_photo.assert_not_awaited()
 
+    async def test_recognized_telegram_file_survives_invalid_tool_or_reply_only(self) -> None:
+        for invalid_tool in (True, False):
+            with self.subTest(invalid_tool=invalid_tool):
+                await self._check_telegram_file_routing_without_a_valid_tool(
+                    invalid_tool=invalid_tool
+                )
+
+    async def _check_telegram_file_routing_without_a_valid_tool(
+        self, *, invalid_tool: bool
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            for actor in (201, 205):
+                store.accept_provider_notice(actor)
+            budget = Budget(
+                store, TestIds(), store, BudgetRoles(202, 203, 204), frozenset({"space"})
+            )
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [{"recipient": "space"}, {"status": "unavailable"}]
+            args: dict[str, Json] = {
+                "intermediary_id": 202,
+                "asset": "KZT",
+                "reported_amount": "50000",
+            }
+            invalid = Call(
+                "record_intermediary_transfer", {**args, "period": "2026-12"}, "invalid-period"
+            )
+            model = ScriptedModel(
+                *((invalid,) if invalid_tool else ()),
+                Reply("Уточните назначение."),
+                Call("record_intermediary_transfer", args, "opaque-copy"),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = TelegramBudget(
+                budget, store, BudgetLoop(model, BUDGET_TOOLS), reader, -100123, 202
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            image = BytesIO()
+            Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+            bot.get_file.return_value.download_as_bytearray.return_value = bytearray(
+                image.getvalue()
+            )
+            first = private_update(2, "", actor=201)
+            first.message.photo = (MagicMock(file_id="recognized-file"),)
+            await runtime.handle(first, bot)
+            if invalid_tool:
+                invalid_result = model.received_exchanges[-1][-1].result
+                self.assertEqual(Outcome.CLARIFY, invalid_result.outcome)
+                self.assertIn("2026-12", str(invalid_result.data["detail"]))
+            else:
+                self.assertEqual([()], model.received_exchanges)
+            duplicate = private_update(3, "", actor=205)
+            duplicate.message.photo = (MagicMock(file_id="opaque-copy"),)
+            await runtime.handle(duplicate, bot)
+            refused = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, refused.outcome)
+            self.assertEqual("direct_space_receipt", refused.data["reason"])
+            self.assertEqual((), store.snapshot())
+            bot.send_photo.assert_not_awaited()
+
     async def test_configured_expense_recorder_can_finish_receipt_after_clarifying(self) -> None:
         with TemporaryDirectory() as directory:
             env = {

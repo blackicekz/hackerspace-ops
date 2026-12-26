@@ -478,6 +478,40 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual({month: 25_000}, self.budget.contribution_history(beneficiary))
         self.assertEqual({}, self.budget.contribution_history(BudgetTurn(1, "check", True)))
 
+    def test_direct_attachment_routing_survives_invalid_bridge_arguments(self) -> None:
+        accepted_facts: dict[str, Json] = {"recipient": "space-recipient"}
+        fingerprint = "direct-attachment-with-invalid-tool-period"
+        first = BudgetBridge(
+            self.budget, BudgetTurn(1, "recognised-first", True), accepted_facts, fingerprint
+        )
+        arguments: dict[str, Json] = {
+            "intermediary_id": 8,
+            "asset": "KZT",
+            "reported_amount": "50000",
+        }
+        invalid = Call(
+            "record_intermediary_transfer", {**arguments, "period": "2026-12"}, "invalid"
+        )
+        rejected = asyncio.run(first.execute(invalid))
+        self.assertEqual(Outcome.CLARIFY, rejected.outcome)
+        self.assertIn("2026-12", str(rejected.data["detail"]))
+        duplicate = BudgetBridge(
+            self.budget,
+            BudgetTurn(9, "unrecognised-copy", True),
+            {"status": "unavailable"},
+            fingerprint,
+        )
+        retry = asyncio.run(
+            duplicate.execute(Call("record_intermediary_transfer", arguments, "retry"))
+        )
+        self.assertEqual(Outcome.CLARIFY, retry.outcome)
+        self.assertEqual("direct_space_receipt", retry.data["reason"])
+        self.assertEqual((), self.store.snapshot())
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+            )
+
     def test_backend_owns_direct_receipt_routing_for_intermediary_reports(self) -> None:
         turn = BudgetTurn(1, "direct-backend", is_resident=True)
         with self.assertRaises(DirectSpaceReceipt):

@@ -365,6 +365,7 @@ class BudgetBridge:
         self._turn = turn
         self._attachment = attachment
         self._attachment_fingerprint = attachment_fingerprint
+        self._attachment_observed = False
         self._refund_id: str | None = None
         self.newly_factual_payment_id: str | None = None
         self._member_count = member_count
@@ -382,7 +383,15 @@ class BudgetBridge:
             return "unknown"
         return "space" if self._budget.is_configured_recipient(recipient) else "different"
 
+    def _observe_attachment_routing(self) -> None:
+        if not self._attachment_observed and self._attachment is not None:
+            self._budget.observe_direct_attachment(
+                self._turn, _attachment_recipient(self._attachment), self._attachment_fingerprint
+            )
+            self._attachment_observed = True
+
     async def read_context(self) -> dict[str, Json]:
+        self._observe_attachment_routing()
         context: dict[str, Json] = {"roles": list(self._budget.capabilities(self._turn))}
         if self._referenced_residents:
             context["referenced_residents"] = list(self._referenced_residents)
@@ -453,10 +462,11 @@ class BudgetBridge:
         )
 
     async def execute(self, call: Call) -> ToolResult:
-        if call.name == "report_journal" and self._analytics is not None:
-            return await self._analytics.execute(self._budget, self._turn, call)
         data = call.arguments
         try:
+            self._observe_attachment_routing()
+            if call.name == "report_journal" and self._analytics is not None:
+                return await self._analytics.execute(self._budget, self._turn, call)
             match call.name:
                 case "read_resident_count":
                     return await resident_count(self._budget, self._turn, self._member_count)
@@ -469,7 +479,7 @@ class BudgetBridge:
                 case "record_claim":
                     case = self._budget.record_assertion(
                         self._turn,
-                        self._claim_evidence(data, "paid_on"),
+                        _receipt_evidence(data, self._attachment, "paid_on"),
                         route_id=_text(data, "route_id"),
                         fingerprint=self._attachment_fingerprint,
                     )
@@ -520,7 +530,7 @@ class BudgetBridge:
                 case "record_known_receipt":
                     case = self._budget.record_known_receipt(
                         self._turn,
-                        self._claim_evidence(data, "received_on"),
+                        _receipt_evidence(data, self._attachment, "received_on"),
                         fingerprint=self._attachment_fingerprint,
                     )
                     self._turn = replace(self._turn, payment_id=case.payment.id)
@@ -686,18 +696,6 @@ class BudgetBridge:
                 ),
             )
         return ToolResult(Outcome.OK, _view(case))
-
-    def _claim_evidence(self, data: dict[str, Json], date_key: str) -> ReceiptEvidence:
-        try:
-            return _receipt_evidence(data, self._attachment, date_key)
-        except ValueError:
-            if self._attachment is not None:
-                self._budget.observe_direct_attachment(
-                    self._turn,
-                    _attachment_recipient(self._attachment),
-                    self._attachment_fingerprint,
-                )
-            raise
 
     def _contribution_source(self, data: dict[str, Json]) -> ContributionSource:
         payment_id = _text(data, "payment_id") or self.payment_id
