@@ -2,6 +2,7 @@ import re
 import unittest
 from pathlib import Path
 
+from hackerspace_agent.budget_loop import Json
 from hackerspace_agent.infrastructure.budget_analytics import REPORT_TOOL
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
 from hackerspace_agent.infrastructure.budget_cli import CLI_TOOLS
@@ -11,6 +12,32 @@ _CONTRACT = Path(__file__).resolve().parents[2] / "specs/features/space-budget/A
 
 
 class BudgetToolContractTest(unittest.TestCase):
+    def assert_supported_schema(self, schema: dict[str, Json]) -> None:
+        self.assertLessEqual(
+            schema.keys(),
+            {
+                "type",
+                "description",
+                "properties",
+                "required",
+                "additionalProperties",
+                "items",
+                "enum",
+                "minimum",
+                "maximum",
+                "minItems",
+                "maxItems",
+            },
+        )
+        properties = schema.get("properties")
+        if isinstance(properties, dict):
+            for child in properties.values():
+                assert isinstance(child, dict)
+                self.assert_supported_schema(child)
+        items = schema.get("items")
+        if isinstance(items, dict):
+            self.assert_supported_schema(items)
+
     def test_registered_tools_have_complete_contract_rows_with_the_correct_exposure(self) -> None:
         rows: dict[str, list[str]] = {}
         for line in _CONTRACT.read_text(encoding="utf-8").splitlines():
@@ -51,6 +78,7 @@ class BudgetToolContractTest(unittest.TestCase):
                 if scope != "private":
                     self.assertEqual("read", kind)
                 self.assertIs(tool.parameters.get("additionalProperties"), False)
+                self.assert_supported_schema(tool.parameters)
                 properties = tool.parameters["properties"]
                 assert isinstance(properties, dict)
                 documented = set(re.findall(r"`([a-z_][a-z_0-9]*)`", arguments))

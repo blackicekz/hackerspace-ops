@@ -14,6 +14,7 @@ from hackerspace_agent.budget_loop import (
     BudgetModel,
     Call,
     ChatMessage,
+    Json,
     Outcome,
     Reply,
     Request,
@@ -177,6 +178,56 @@ class BudgetStatisticsTranscriptTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(Outcome.OK, result.exchanges[0].result.outcome)
             self.assertEqual(17_200, result.exchanges[0].result.data["balance_kzt"])
             self.assertEqual(["read"], reads)
+
+    async def test_journal_count_must_conform_to_schema_when_present(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            reads: list[str] = []
+
+            def read() -> JournalSnapshot:
+                reads.append("read")
+                return JournalSnapshot(17_200, ())
+
+            budget = Budget(
+                store,
+                Identifiers(),
+                store,
+                _ROLES,
+                frozenset({"space"}),
+                journal=JournalView(read, store.journal_revision),
+            )
+            bridge = GroupBudgetBridge(
+                budget, BudgetTurn(201, "journal", True), "https://t.me/test"
+            )
+            for count in (None, True, "4", 1.5, 0, 201):
+                with self.subTest(count=count):
+                    loop = BudgetLoop(
+                        ScriptedModel(
+                            Call("read_journal", {"count": count}, "invalid-count"),
+                            Reply("Уточните."),
+                        ),
+                        GROUP_TOOLS,
+                    )
+                    result = await loop.run(Request("Что в журнале?"), bridge)
+                    rejected = result.exchanges[0].result
+                    self.assertEqual(Outcome.CLARIFY, rejected.outcome)
+                    self.assertEqual(
+                        {"reason": "invalid_argument", "field": "count"}, rejected.data
+                    )
+                    self.assertEqual([], reads)
+            valid_arguments: tuple[dict[str, Json], ...] = ({}, {"count": 1}, {"count": 200})
+            for arguments in valid_arguments:
+                loop = BudgetLoop(
+                    ScriptedModel(
+                        Call("read_journal", arguments, "valid-count"),
+                        Reply("Журнал прочитан."),
+                    ),
+                    GROUP_TOOLS,
+                )
+                result = await loop.run(Request("Что в журнале?"), bridge)
+                self.assertEqual(Outcome.OK, result.exchanges[0].result.outcome)
+                self.assertEqual(17_200, result.exchanges[0].result.data["balance_kzt"])
+            self.assertTrue(reads)
 
     async def test_group_balance_distinguishes_denial_from_a_read_failure(self) -> None:
         with TemporaryDirectory() as directory:

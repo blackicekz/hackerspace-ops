@@ -16,7 +16,7 @@ from hackerspace_backend.domain.budget_expense import ExpensePurpose
 from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, ReceiptStatus
 from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLimit, RefundLine
 
-from hackerspace_agent.budget_arguments import reject_undeclared_arguments
+from hackerspace_agent.budget_arguments import validate_arguments
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
 from hackerspace_agent.budget_trace import trace
 from hackerspace_agent.infrastructure.budget_analytics import AnalyticsTurn
@@ -40,6 +40,12 @@ def _schema(properties: dict[str, Json], required: list[Json]) -> dict[str, Json
         "additionalProperties": False,
     }
 
+
+_DECISION_TOOLS = frozenset(
+    {"record_known_receipt", "confirm_receipt", "confirm_receipts", "mark_not_received"}
+)
+_DECISION_REJECTED = "Решение о поступлении не записано. Проверьте выбранный платёж, сумму и дату."
+_EXPENSE_REJECTED = "Расход не записан. Проверьте дату, сумму, статью и описание расхода."
 
 _TEXT: dict[str, Json] = {"type": "string"}
 _AMOUNT: dict[str, Json] = {"type": "integer", "minimum": 1}
@@ -458,7 +464,17 @@ class BudgetBridge:
         data = call.arguments
         try:
             match call.name:
-                case _ if (invalid := reject_undeclared_arguments(call, BUDGET_TOOLS)) is not None:
+                case _ if (invalid := validate_arguments(call, BUDGET_TOOLS)) is not None:
+                    if call.name == "record_expense":
+                        field = invalid.data["field"]
+                        message = _EXPENSE_REJECTED
+                        if field == "paid_on":
+                            message = "Расход не записан. Проверьте дату оплаты."
+                        elif field == "amount":
+                            message = "Расход не записан. Проверьте сумму в тенге."
+                        return replace(invalid, final_reply=message)
+                    if call.name in _DECISION_TOOLS:
+                        return replace(invalid, final_reply=_DECISION_REJECTED)
                     return invalid
                 case "read_resident_count":
                     return await resident_count(self._budget, self._turn, self._member_count)
@@ -667,22 +683,12 @@ class BudgetBridge:
                 return ToolResult(
                     Outcome.CLARIFY,
                     {"reason": "invalid_expense_details"},
-                    "Расход не записан. Проверьте дату, сумму, статью и описание расхода.",
+                    _EXPENSE_REJECTED,
                 )
             return ToolResult(
                 Outcome.CLARIFY,
                 {"detail": str(error)},
-                final_reply=(
-                    "Решение о поступлении не записано. Проверьте выбранный платёж, сумму и дату."
-                    if call.name
-                    in {
-                        "record_known_receipt",
-                        "confirm_receipt",
-                        "confirm_receipts",
-                        "mark_not_received",
-                    }
-                    else None
-                ),
+                final_reply=_DECISION_REJECTED if call.name in _DECISION_TOOLS else None,
             )
         return ToolResult(Outcome.OK, _view(case))
 

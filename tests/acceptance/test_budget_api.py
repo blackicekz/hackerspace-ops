@@ -206,6 +206,39 @@ class BudgetApiTest(unittest.TestCase):
             record(date(2026, 11, 1))
         self.assertEqual((original,), self.store.expense_snapshot())
 
+    def test_receipt_supplies_expense_amount_only_when_field_is_omitted(self) -> None:
+        attachment: dict[str, Json] = {"date": "2026-12-02", "amount": "3200", "currency": "KZT"}
+        base: dict[str, Json] = {"article": "Интернет", "purpose": "Регулярные платежи"}
+        turn = BudgetTurn(5, "expense-with-attachment", local_date=self.payment_date)
+        for amount in (None, True, "3200", 0, 1.5):
+            with self.subTest(amount=amount):
+                model = ScriptedModel(
+                    Call("record_expense", {**base, "amount": amount}, "invalid"),
+                    Reply("Расход записан."),
+                )
+                result = asyncio.run(
+                    BudgetLoop(model, BUDGET_TOOLS).run(
+                        Request("Запиши расход"),
+                        BudgetBridge(self.budget, turn, attachment),
+                    )
+                )
+                invalid = result.exchanges[0].result
+                self.assertEqual(Outcome.CLARIFY, invalid.outcome)
+                self.assertEqual({"reason": "invalid_argument", "field": "amount"}, invalid.data)
+                self.assertNotIn("Расход записан", result.reply)
+                self.assertEqual((), self.store.expense_snapshot())
+        result = asyncio.run(
+            BudgetLoop(
+                ScriptedModel(Call("record_expense", base, "omitted-amount")),
+                BUDGET_TOOLS,
+            ).run(Request("Запиши расход"), BudgetBridge(self.budget, turn, attachment))
+        )
+        self.assertEqual(Outcome.OK, result.exchanges[0].result.outcome)
+        (expense,) = self.store.expense_snapshot()
+        self.assertEqual(3200, expense.amount)
+        self.assertEqual(self.payment_date, expense.paid_on)
+        self.assertEqual((), self.store.snapshot())
+
     def test_expense_clarification_and_refusal_cannot_become_model_success(self) -> None:
         args: dict[str, Json] = {
             "amount": 3200,

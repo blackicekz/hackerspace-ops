@@ -15,8 +15,12 @@ claimed/confirmed totals, payer, method, allocation state, allocation lines and 
 contribution positions. The tool bridge rejects undeclared arguments, including fields
 inside allocation, collection and refund rows, before invoking the requested operation. No-argument tools
 require `{}`. An undeclared argument returns `clarify` with `reason: undeclared_argument`
-and the offending `field` path, without reading the requested journal or writing payment decisions. Declared arguments are interpreted by the existing operation-specific rules:
-invalid, missing or conflicting facts produce `clarify`; a permission failure produces
+and the offending `field` path, without reading the requested journal or writing payment decisions.
+Declared fields must also satisfy the exposed schema (type, required fields, ranges, enum values
+and array bounds). An explicit `null` is not omission. Missing optional fields still use their
+operation defaults; if those facts are present but invalid, the bridge returns `clarify` before
+dispatch. The existing operation-specific checks still handle missing or conflicting facts;
+a permission failure produces
 `forbidden`; reported I/O failures normally
 produce `failed` (see report exception below). An unexpected exception may abort a turn.
 None of those outcomes constitutes a successful financial write. Read-only tools do not update financial records. Permission refusals and terminal
