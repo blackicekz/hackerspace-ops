@@ -21,6 +21,10 @@ class DndCollection:
     master: str | None
     entries: tuple[DndEntry, ...]
 
+    @property
+    def turnover(self) -> int:
+        return sum(line.amount for line in self.entries)
+
     def __post_init__(self) -> None:
         if self.target_month.day != 1 or not self.entries:
             raise ValueError("D&D needs a target month and at least one entry")

@@ -2,10 +2,12 @@ import asyncio
 import json
 import sqlite3
 import unittest
+from collections.abc import Callable
 from contextlib import closing
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from uuid import uuid4
 
 from hackerspace_agent.budget_loop import BudgetLoop, Call, Json, Outcome, Reply, Request
@@ -14,6 +16,7 @@ from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import (
     AdminNotification,
     Budget,
+    BudgetCase,
     BudgetRoles,
     BudgetTurn,
     ExpenseSourceConflict,
@@ -25,7 +28,7 @@ from hackerspace_backend.application.budget import (
 from hackerspace_backend.application.budget_reports import project_incoming
 from hackerspace_backend.domain.budget_expense import ExpensePurpose
 from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, ReceiptStatus
-from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLine
+from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLimit, RefundLine
 from hackerspace_backend.domain.budget_tariff import TariffVersion
 
 from .test_budget_loop import ScriptedModel
@@ -52,6 +55,116 @@ class BudgetApiTest(unittest.TestCase):
             frozenset({"space-recipient", "+7 (700) 123-45-67"}),
         )
         self.payment_date = date(2026, 12, 2)
+
+    def test_empty_dates_do_not_take_defaults_for_cash_claims_or_intermediary_reports(self) -> None:
+        source = BudgetTurn(1, "cash-claim", True, local_date=self.payment_date)
+        route = BudgetTurn(1, "intermediary-report", True, local_date=self.payment_date)
+        cash_args: dict[str, Json] = {"amount": 50_000}
+        route_args: dict[str, Json] = {
+            "intermediary_id": 8,
+            "asset": "KZT",
+            "reported_amount": "50000",
+        }
+
+        def execute(call: Call, turn: BudgetTurn) -> Outcome:
+            model = ScriptedModel(call, Reply("Проверьте данные."))
+            result = asyncio.run(
+                BudgetLoop(model, BUDGET_TOOLS).run(
+                    Request("Запиши перевод"),
+                    BudgetBridge(self.budget, turn),
+                )
+            )
+            return result.exchanges[0].result.outcome
+
+        for name, args, field, turn in (
+            ("record_cash_claim", cash_args, "paid_on", source),
+            ("record_intermediary_transfer", route_args, "period", route),
+        ):
+            with self.subTest(tool=name):
+                self.assertEqual(
+                    Outcome.CLARIFY, execute(Call(name, {**args, field: ""}, "empty"), turn)
+                )
+                self.assertEqual((), self.store.snapshot())
+                with closing(sqlite3.connect(self.path)) as connection:
+                    self.assertEqual(
+                        [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+                    )
+        self.assertEqual(
+            Outcome.OK, execute(Call("record_cash_claim", cash_args, "omitted-date"), source)
+        )
+        (cash,) = self.store.snapshot()
+        self.assertEqual(self.payment_date, cash.evidence.paid_on)
+        self.assertEqual(
+            Outcome.OK,
+            execute(Call("record_intermediary_transfer", route_args, "omitted-period"), route),
+        )
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                [(None,)], connection.execute("SELECT period FROM budget_intermediary").fetchall()
+            )
+        self.assertEqual((cash,), self.store.snapshot())
+        allocation = BudgetTurn(1, "allocate", True, payment_id=cash.payment.id)
+        line: dict[str, Json] = {"purpose": "donation", "amount": 50_000}
+        self.assertEqual(
+            Outcome.CLARIFY,
+            execute(
+                Call("record_allocation", {"lines": [{**line, "period": ""}]}, "empty-period"),
+                allocation,
+            ),
+        )
+        self.assertEqual((cash,), self.store.snapshot())
+        self.assertEqual(
+            Outcome.OK,
+            execute(
+                Call("record_allocation", {"lines": [line]}, "omitted-period"),
+                allocation,
+            ),
+        )
+
+    def test_undeclared_payment_tool_arguments_never_write_financial_state(self) -> None:
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "claimed-receipt", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+        )
+        accountant = BudgetTurn(2, "accountant-action", payment_id=claim.payment.id)
+        for call in (
+            Call("mark_not_received", {"received": True}, "invalid-nonreceipt"),
+            Call(
+                "record_allocation",
+                {
+                    "lines": [
+                        {
+                            "purpose": "donation",
+                            "amount": 50_000,
+                            "received": True,
+                        }
+                    ]
+                },
+                "invalid-allocation",
+            ),
+        ):
+            with self.subTest(call=call.name):
+                loop = BudgetLoop(ScriptedModel(call, Reply("Уточните.")), BUDGET_TOOLS)
+                result = asyncio.run(
+                    loop.run(Request("Проверь платёж"), BudgetBridge(self.budget, accountant))
+                )
+                rejected = result.exchanges[0].result
+                self.assertEqual(Outcome.CLARIFY, rejected.outcome)
+                field = "received" if call.name == "mark_not_received" else "lines[0].received"
+                self.assertEqual({"reason": "undeclared_argument", "field": field}, rejected.data)
+                self.assertEqual((claim,), self.store.snapshot())
+                self.assertEqual((), self.store.notifications())
+        valid = BudgetLoop(
+            ScriptedModel(Call("mark_not_received", {}, "valid-nonreceipt"), Reply("Не получено.")),
+            BUDGET_TOOLS,
+        )
+        result = asyncio.run(
+            valid.run(Request("Не получено"), BudgetBridge(self.budget, accountant))
+        )
+        self.assertEqual(Outcome.OK, result.exchanges[0].result.outcome)
+        payment = self.store.get(claim.payment.id).payment
+        self.assertEqual(ReceiptStatus.NOT_RECEIVED, payment.decision.status)
+        self.assertEqual(0, payment.cash_amount)
 
     def test_accountant_records_dnd_batch_and_projects_master_held_turnover(self) -> None:
         args: dict[str, Json] = {
@@ -81,6 +194,7 @@ class BudgetApiTest(unittest.TestCase):
             dnd_collections=reopened.dnd_snapshot(),
         )
         self.assertEqual((), reopened.snapshot())
+        self.assertEqual(12000, reopened.dnd_snapshot()[0].turnover)
         self.assertEqual(0, report.net_cash_movement)
         (row,) = report.factual_rows
         self.assertEqual(
@@ -156,6 +270,39 @@ class BudgetApiTest(unittest.TestCase):
         with self.assertRaises(ExpenseSourceConflict):
             record(date(2026, 11, 1))
         self.assertEqual((original,), self.store.expense_snapshot())
+
+    def test_receipt_supplies_expense_amount_only_when_field_is_omitted(self) -> None:
+        attachment: dict[str, Json] = {"date": "2026-12-02", "amount": "3200", "currency": "KZT"}
+        base: dict[str, Json] = {"article": "Интернет", "purpose": "Регулярные платежи"}
+        turn = BudgetTurn(5, "expense-with-attachment", local_date=self.payment_date)
+        for amount in (None, True, "3200", 0, 1.5):
+            with self.subTest(amount=amount):
+                model = ScriptedModel(
+                    Call("record_expense", {**base, "amount": amount}, "invalid"),
+                    Reply("Расход записан."),
+                )
+                result = asyncio.run(
+                    BudgetLoop(model, BUDGET_TOOLS).run(
+                        Request("Запиши расход"),
+                        BudgetBridge(self.budget, turn, attachment),
+                    )
+                )
+                invalid = result.exchanges[0].result
+                self.assertEqual(Outcome.CLARIFY, invalid.outcome)
+                self.assertEqual({"reason": "invalid_argument", "field": "amount"}, invalid.data)
+                self.assertNotIn("Расход записан", result.reply)
+                self.assertEqual((), self.store.expense_snapshot())
+        result = asyncio.run(
+            BudgetLoop(
+                ScriptedModel(Call("record_expense", base, "omitted-amount")),
+                BUDGET_TOOLS,
+            ).run(Request("Запиши расход"), BudgetBridge(self.budget, turn, attachment))
+        )
+        self.assertEqual(Outcome.OK, result.exchanges[0].result.outcome)
+        (expense,) = self.store.expense_snapshot()
+        self.assertEqual(3200, expense.amount)
+        self.assertEqual(self.payment_date, expense.paid_on)
+        self.assertEqual((), self.store.snapshot())
 
     def test_expense_clarification_and_refusal_cannot_become_model_success(self) -> None:
         args: dict[str, Json] = {
@@ -278,6 +425,67 @@ class BudgetApiTest(unittest.TestCase):
             report.factual_rows[1].cells(),
         )
 
+    def test_allocation_tool_clears_refund_limits_and_protects_linked_refunds(self) -> None:
+        month = self.payment_date.replace(day=1)
+        case = self.budget.record_assertion(
+            BudgetTurn(1, "limit-test-receipt", True),
+            ReceiptEvidence(25_000, self.payment_date, "space-recipient"),
+        )
+        payment_id = case.payment.id
+        accountant = BudgetTurn(2, "set-limit", payment_id=payment_id)
+        self.budget.record_allocation(
+            accountant, (AllocationLine(Purpose.CONTRIBUTION, 25_000, month, "1"),)
+        )
+        self.budget.confirm_receipts(BudgetTurn(2, "received-for-limit"), (payment_id,))
+        source = ContributionSource(payment_id, 0)
+        limit = RefundLimit(source, 10_000, "cap")
+        self.budget.set_refund_limit(accountant, limit)
+        payout = self.budget.record_refund(
+            BudgetTurn(2, "payout"), amount=5_000, paid_on=self.payment_date, recipient="test"
+        )
+        refund_lines = (RefundLine(source, 5_000),)
+
+        def edit(period: str, ref: str) -> Outcome:
+            return asyncio.run(
+                BudgetBridge(self.budget, BudgetTurn(2, ref, payment_id=payment_id)).execute(
+                    Call(
+                        "record_allocation",
+                        {
+                            "lines": [
+                                {
+                                    "purpose": "contribution",
+                                    "amount": 25_000,
+                                    "period": period,
+                                    "resident_id": "1",
+                                }
+                            ],
+                            "reason": "test period correction",
+                        },
+                        ref,
+                    )
+                )
+            ).outcome
+
+        self.assertEqual(Outcome.OK, edit("2026-11-01", "new-month"))
+        changed = self.store.get(payment_id)
+        self.assertEqual(date(2026, 11, 1), changed.payment.factual_lines[0].period)
+        with self.assertRaisesRegex(ValueError, "agreed source limit"):
+            self.budget.allocate_refund(accountant, payout.id, refund_lines)
+        self.budget.set_refund_limit(accountant, limit)
+        self.budget.allocate_refund(accountant, payout.id, refund_lines)
+        self.assertEqual(Outcome.OK, edit("2026-11-01", "identical-split"))
+        self.assertEqual(Outcome.CLARIFY, edit("2026-10-01", "blocked-month"))
+        self.assertEqual(changed, self.store.get(payment_id))
+        self.budget.allocate_refund(accountant, payout.id, refund_lines)
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                [("new-month", "test period correction")],
+                connection.execute(
+                    "SELECT source_ref, reason FROM budget_allocation_edit WHERE payment_id = ?",
+                    (payment_id,),
+                ).fetchall(),
+            )
+
     def test_refund_affects_cash_before_allocation_and_caps_reversals(self) -> None:
         accountant = BudgetTurn(2, "receipt")
         case = self.budget.record_assertion(
@@ -357,11 +565,20 @@ class BudgetApiTest(unittest.TestCase):
             )
             self.assertEqual(Outcome.OK, outcome.outcome)
             self.assertIsNotNone(guest.payment_id)
-            denied = await guest.execute(
+            spoofed = await guest.execute(
                 Call(
                     "confirm_receipt",
                     {"amount": 25_000, "received_on": "2026-12-02", "actor_id": 2},
                     "model-confirm",
+                )
+            )
+            self.assertEqual(Outcome.CLARIFY, spoofed.outcome)
+            self.assertEqual("actor_id", spoofed.data["field"])
+            denied = await guest.execute(
+                Call(
+                    "confirm_receipt",
+                    {"amount": 25_000, "received_on": "2026-12-02"},
+                    "guest-confirm",
                 )
             )
             self.assertEqual(Outcome.FORBIDDEN, denied.outcome)
@@ -426,6 +643,44 @@ class BudgetApiTest(unittest.TestCase):
         same_amount = ReceiptEvidence(25_000, self.payment_date, "space-recipient", "bank-ref-2")
         another = self.budget.record_assertion(BudgetTurn(1, "another", True), same_amount)
         self.assertNotEqual(initial.payment.id, another.payment.id)
+
+    def test_record_claim_tool_replay_can_return_an_existing_cash_case(self) -> None:
+        turn = BudgetTurn(
+            1, "cash-replayed-as-receipt", is_resident=True, local_date=self.payment_date
+        )
+        cash = self.budget.record_cash_claim(turn, amount=40_000)
+        attachment: dict[str, Json] = {
+            "amount": "50000",
+            "date": self.payment_date.isoformat(),
+            "currency": "KZT",
+            "recipient": "space-recipient",
+        }
+        route = BudgetBridge(self.budget, turn, attachment)
+        result = asyncio.run(route.execute(Call("record_claim", {}, "bank-replay")))
+        self.assertEqual(Outcome.OK, result.outcome)
+        self.assertEqual("cash", result.data["method"])
+        self.assertEqual(cash.payment.id, result.data["case_id"])
+        self.assertEqual(40_000, result.data["claimed_amount"])
+        self.assertEqual((cash,), self.store.snapshot())
+
+    def test_receipt_tool_replays_source_but_reconciles_evidence_from_a_new_source(self) -> None:
+        for actor, operation in (
+            (1, self.budget.record_assertion),
+            (2, self.budget.record_known_receipt),
+        ):
+            with self.subTest(actor=actor):
+                turn = BudgetTurn(actor, f"receipt-{actor}", is_resident=True)
+                evidence = ReceiptEvidence(
+                    25_000, self.payment_date, "space-recipient", f"bank-{actor}", "Synthetic payer"
+                )
+                stored = operation(turn, evidence)
+                conflicting = ReceiptEvidence(
+                    30_000, self.payment_date, "space-recipient", f"bank-{actor}", "Synthetic payer"
+                )
+                self.assertEqual(stored, operation(turn, conflicting))
+                with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+                    operation(BudgetTurn(actor, f"forwarded-{actor}", True), conflicting)
+                self.assertEqual(stored, self.store.get(stored.payment.id))
 
     def test_unknown_or_incorrect_recipient_does_not_create_a_claim(self) -> None:
         resident = BudgetTurn(1, "receipt", is_resident=True)
@@ -517,20 +772,17 @@ class BudgetApiTest(unittest.TestCase):
         month = date(2026, 12, 1)
         resident = BudgetTurn(1, "first-leg", True)
         self.store.observe_telegram_identity(8, "intermediary", resident=True)
-        result = asyncio.run(
-            BudgetBridge(self.budget, resident).execute(
-                Call(
-                    "record_intermediary_transfer",
-                    {
-                        "intermediary_username": "@intermediary",
-                        "asset": "USDT",
-                        "reported_amount": "50",
-                        "period": month.isoformat(),
-                    },
-                    "first-leg",
-                )
-            )
+        report = Call(
+            "record_intermediary_transfer",
+            {
+                "intermediary_username": "@intermediary",
+                "asset": "USDT",
+                "reported_amount": "50",
+                "period": month.isoformat(),
+            },
+            "first-leg",
         )
+        result = asyncio.run(BudgetBridge(self.budget, resident).execute(report))
         self.assertEqual(Outcome.OK, result.outcome)
         route_id = str(result.data["route_id"])
         self.assertEqual((), self.store.snapshot())
@@ -541,11 +793,54 @@ class BudgetApiTest(unittest.TestCase):
         evidence = ReceiptEvidence(25_000, self.payment_date, "space-recipient", "actual-bank-id")
         with self.assertRaises(PermissionError):
             self.budget.record_assertion(resident, evidence, route_id=route.id)
-        claim = self.budget.record_assertion(intermediary, evidence, route_id=route.id)
+        onward = BudgetBridge(self.budget, intermediary)
+        actual = asyncio.run(
+            onward.execute(
+                Call(
+                    "record_claim",
+                    {
+                        "route_id": route.id,
+                        "amount": 25_000,
+                        "paid_on": self.payment_date.isoformat(),
+                        "recipient": "space-recipient",
+                        "transaction_ref": "actual-bank-id",
+                    },
+                    "onward-receipt",
+                )
+            )
+        )
+        self.assertEqual(Outcome.OK, actual.outcome)
+        self.assertEqual("proposed", actual.data["allocation_state"])
+        self.assertEqual(
+            [
+                {
+                    "position": 0,
+                    "purpose": "contribution",
+                    "amount": 25_000,
+                    "period": month.isoformat(),
+                    "resident_id": "1",
+                    "tariff_version_id": None,
+                    "comment": "",
+                }
+            ],
+            actual.data["lines"],
+        )
+        (claim,) = self.store.snapshot()
         self.assertEqual(0, claim.payment.cash_amount)
-        self.assertEqual("1", claim.payment.candidate[0].resident_id)
+        self.assertEqual((), claim.payment.agreed)
         replay = self.budget.record_assertion(intermediary, evidence, route_id=route.id)
         self.assertEqual(claim, replay)
+        repeated_route = asyncio.run(BudgetBridge(self.budget, resident).execute(report))
+        self.assertEqual(Outcome.OK, repeated_route.outcome)
+        self.assertEqual(
+            {"route_id": route_id, "status": "awaiting_space_transfer"}, repeated_route.data
+        )
+        self.assertEqual((claim,), self.store.snapshot())
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertEqual(
+                [(route_id, claim.payment.id)],
+                connection.execute("SELECT id, case_id FROM budget_intermediary").fetchall(),
+            )
         with self.assertRaises(ValueError):
             self.budget.record_assertion(
                 BudgetTurn(8, "different-leg", True),
@@ -564,6 +859,127 @@ class BudgetApiTest(unittest.TestCase):
         self.assertEqual((final,), self.store.snapshot())
         self.assertEqual(25_000, final.payment.cash_amount)
         self.assertEqual({month: 25_000}, self.budget.contribution_history(resident))
+
+    def test_record_claim_replay_cannot_attach_a_new_route_to_an_existing_payment(self) -> None:
+        route = self.budget.record_intermediary(
+            BudgetTurn(1, "intermediary-source", True),
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="25000",
+            period=self.payment_date.replace(day=1),
+        )
+        turn = BudgetTurn(8, "original-bank-receipt", True)
+        evidence = ReceiptEvidence(25_000, self.payment_date, "space-recipient", "original-bank")
+        existing = self.budget.record_assertion(turn, evidence)
+        args: dict[str, Json] = {
+            "amount": 25_000,
+            "paid_on": self.payment_date.isoformat(),
+            "recipient": "space-recipient",
+            "transaction_ref": "original-bank",
+            "route_id": route.id,
+        }
+        call = Call("record_claim", args, "attach-route")
+        for source in (turn.source_ref, "forwarded-bank-receipt"):
+            checked = asyncio.run(
+                BudgetBridge(self.budget, BudgetTurn(8, source, True)).execute(call)
+            )
+            self.assertEqual(Outcome.CLARIFY, checked.outcome)
+            self.assertIn("manual reconciliation with the route", str(checked.data["detail"]))
+            self.assertEqual((existing,), self.store.snapshot())
+            self.assertEqual(route, self.store.get_intermediary(route.id))
+        with closing(sqlite3.connect(self.path)) as connection:
+            self.assertIsNone(
+                connection.execute(
+                    "SELECT case_id FROM budget_intermediary WHERE id = ?", (route.id,)
+                ).fetchone()[0]
+            )
+
+    def test_batch_receipt_tool_retry_preserves_committed_decisions_after_partial_io_failure(
+        self,
+    ) -> None:
+        cases = [
+            self.budget.record_assertion(
+                BudgetTurn(1, f"batch-claim-{n}", True),
+                ReceiptEvidence(1000 * n, self.payment_date, "space-recipient", f"bank-{n}"),
+            )
+            for n in (1, 2, 3)
+        ]
+        ids = [case.payment.id for case in cases]
+        payment_ids: list[Json] = list(ids)
+        call = Call("confirm_receipts", {"payment_ids": payment_ids}, "batch")
+        store_update = self.store.update
+
+        def fail_on_second(
+            payment_id: str, change: Callable[[BudgetCase], BudgetCase]
+        ) -> BudgetCase:
+            if payment_id == ids[1]:
+                raise OSError("synthetic second payment failure")
+            return store_update(payment_id, change)
+
+        turn = BudgetTurn(2, "batch-source")
+        bridge = BudgetBridge(self.budget, turn)
+        with patch.object(self.store, "update", side_effect=fail_on_second):
+            first_attempt = asyncio.run(bridge.execute(call))
+        self.assertEqual(Outcome.FAILED, first_attempt.outcome)
+        self.assertEqual({}, first_attempt.data)
+        first_paid = self.store.get(ids[0])
+        self.assertEqual(1000, first_paid.payment.cash_amount)
+        self.assertEqual(cases[1:], [self.store.get(key) for key in ids[1:]])
+
+        repeated = asyncio.run(bridge.execute(call))
+        self.assertEqual(Outcome.OK, repeated.outcome)
+        results = repeated.data["results"]
+        assert isinstance(results, list)
+        self.assertEqual(
+            ["confirmed"] * 3, [row["status"] for row in results if isinstance(row, dict)]
+        )
+        new_turn = asyncio.run(
+            BudgetBridge(self.budget, BudgetTurn(2, "batch-retry")).execute(call)
+        )
+        others = new_turn.data["results"]
+        assert isinstance(others, list)
+        self.assertEqual(
+            ["already_confirmed"] * 3, [row["status"] for row in others if isinstance(row, dict)]
+        )
+        self.assertEqual(first_paid, self.store.get(ids[0]))
+        self.assertEqual([2, 2, 2], [len(self.store.get(key).payment.decisions) for key in ids])
+        self.assertEqual(
+            [1000, 2000, 3000], [self.store.get(key).payment.cash_amount for key in ids]
+        )
+
+    def test_matching_known_receipt_keeps_previously_confirmed_amount(self) -> None:
+        original = ReceiptEvidence(
+            25_000, self.payment_date, "space-recipient", "matched-original", "Synthetic payer"
+        )
+        self.budget.record_assertion(BudgetTurn(1, "original-receipt", True), original)
+        (case,) = self.store.snapshot()
+        confirmed = self.budget.record_receipt_decision(
+            BudgetTurn(2, "decision", payment_id=case.payment.id),
+            ReceiptStatus.CONFIRMED,
+            received_amount=30_000,
+            received_on=self.payment_date,
+        )
+        bridge = BudgetBridge(self.budget, BudgetTurn(2, "new-source-known-receipt"))
+        result = asyncio.run(
+            bridge.execute(
+                Call(
+                    "record_known_receipt",
+                    {
+                        "amount": 25_000,
+                        "received_on": self.payment_date.isoformat(),
+                        "recipient": "space-recipient",
+                        "transaction_ref": "matched-original",
+                        "payer_label": "Synthetic payer",
+                    },
+                    "matching-evidence",
+                )
+            )
+        )
+        self.assertEqual(Outcome.OK, result.outcome)
+        self.assertEqual(case.payment.id, result.data["case_id"])
+        self.assertEqual(25_000, result.data["claimed_amount"])
+        self.assertEqual(30_000, result.data["confirmed_amount"])
+        self.assertEqual((confirmed,), self.store.snapshot())
 
     def test_accountant_manual_receipt_is_confirmed_and_repeat_is_one_payment(self) -> None:
         accountant = BudgetTurn(2, "known-receipt")

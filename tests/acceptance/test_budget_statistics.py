@@ -14,14 +14,15 @@ from hackerspace_agent.budget_loop import (
     BudgetModel,
     Call,
     ChatMessage,
+    Json,
     Outcome,
     Reply,
     Request,
 )
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS, BudgetBridge
-from hackerspace_agent.infrastructure.budget_group import GroupBudgetBridge
+from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS, GroupBudgetBridge
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
-from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn
+from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn, InabilityReason
 from hackerspace_backend.application.budget_journal import (
     JournalSnapshot,
     JournalTransaction,
@@ -134,6 +135,234 @@ class BudgetStatisticsTranscriptTest(unittest.IsolatedAsyncioTestCase):
                 Reply("@resident_one и @resident_two."),
             ),
         )
+
+    async def test_group_balance_rejects_undeclared_arguments_before_reading_journal(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            reads: list[str] = []
+
+            def read() -> JournalSnapshot:
+                reads.append("read")
+                return JournalSnapshot(17_200, ())
+
+            budget = Budget(
+                store,
+                Identifiers(),
+                store,
+                _ROLES,
+                frozenset({"space"}),
+                journal=JournalView(read, store.journal_revision),
+            )
+            bridge = GroupBudgetBridge(
+                budget, BudgetTurn(201, "balance", True), "https://t.me/test"
+            )
+            invalid = BudgetLoop(
+                ScriptedModel(
+                    Call("read_balance", {"ignored": True}, "invalid"), Reply("Уточните.")
+                ),
+                GROUP_TOOLS,
+            )
+            result = await invalid.run(Request("Какой баланс?"), bridge)
+            self.assertEqual(Outcome.CLARIFY, result.exchanges[0].result.outcome)
+            self.assertEqual(
+                {"reason": "undeclared_argument", "field": "ignored"},
+                result.exchanges[0].result.data,
+            )
+            self.assertEqual([], reads)
+            self.assertEqual((), store.notifications())
+            valid = BudgetLoop(
+                ScriptedModel(Call("read_balance", {}, "valid"), Reply("Баланс прочитан.")),
+                GROUP_TOOLS,
+            )
+            result = await valid.run(Request("Какой баланс?"), bridge)
+            self.assertEqual(Outcome.OK, result.exchanges[0].result.outcome)
+            self.assertEqual(17_200, result.exchanges[0].result.data["balance_kzt"])
+            self.assertEqual(["read"], reads)
+
+    async def test_journal_count_must_conform_to_schema_when_present(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            reads: list[str] = []
+
+            def read() -> JournalSnapshot:
+                reads.append("read")
+                return JournalSnapshot(17_200, ())
+
+            budget = Budget(
+                store,
+                Identifiers(),
+                store,
+                _ROLES,
+                frozenset({"space"}),
+                journal=JournalView(read, store.journal_revision),
+            )
+            bridge = GroupBudgetBridge(
+                budget, BudgetTurn(201, "journal", True), "https://t.me/test"
+            )
+            for count in (None, True, "4", 1.5, 0, 201):
+                with self.subTest(count=count):
+                    loop = BudgetLoop(
+                        ScriptedModel(
+                            Call("read_journal", {"count": count}, "invalid-count"),
+                            Reply("Уточните."),
+                        ),
+                        GROUP_TOOLS,
+                    )
+                    result = await loop.run(Request("Что в журнале?"), bridge)
+                    rejected = result.exchanges[0].result
+                    self.assertEqual(Outcome.CLARIFY, rejected.outcome)
+                    self.assertEqual(
+                        {"reason": "invalid_argument", "field": "count"}, rejected.data
+                    )
+                    self.assertEqual([], reads)
+            valid_arguments: tuple[dict[str, Json], ...] = ({}, {"count": 1}, {"count": 200})
+            for arguments in valid_arguments:
+                loop = BudgetLoop(
+                    ScriptedModel(
+                        Call("read_journal", arguments, "valid-count"),
+                        Reply("Журнал прочитан."),
+                    ),
+                    GROUP_TOOLS,
+                )
+                result = await loop.run(Request("Что в журнале?"), bridge)
+                self.assertEqual(Outcome.OK, result.exchanges[0].result.outcome)
+                self.assertEqual(17_200, result.exchanges[0].result.data["balance_kzt"])
+            self.assertTrue(reads)
+
+    async def test_journal_month_reports_full_match_count_and_rolling_window_has_no_row_cap(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+
+            def row(day: str) -> list[str | int]:
+                return [
+                    day,
+                    "Synthetic resident",
+                    "Приход",
+                    1000,
+                    1000,
+                    "month",
+                    "Взнос",
+                    "Факт",
+                    "",
+                ]
+
+            budget, _ = _budget(
+                Path(directory) / "budget.sqlite",
+                {
+                    "journal_rows": [
+                        row("31.12.2026"),
+                        row("30.12.2026"),
+                        *[row("15.12.2026") for _ in range(204)],
+                        row("01.12.2026"),
+                        row("30.11.2026"),
+                    ]
+                },
+            )
+            bridge = GroupBudgetBridge(
+                budget,
+                BudgetTurn(201, "journal-windows", True, local_date=date(2026, 12, 30)),
+                "https://t.me/test",
+            )
+            examples: tuple[tuple[dict[str, Json], int, int | None], ...] = (
+                ({}, 20, None),
+                ({"month": "2026-12"}, 200, 207),
+                ({"month": "2026-12", "count": 2, "last_30_days": False}, 2, 207),
+                ({"last_30_days": True}, 206, None),
+            )
+            for args, expected_rows, expected_matches in examples:
+                result = await bridge.execute(Call("read_journal", args, "journal"))
+                self.assertEqual(Outcome.OK, result.outcome)
+                self.assertEqual(expected_matches, result.data["matching_count"])
+                rows = result.data["transactions"]
+                assert isinstance(rows, list)
+                self.assertEqual(expected_rows, len(rows))
+                if args.get("last_30_days") is True:
+                    self.assertEqual(
+                        {"2026-12-01", "2026-12-15", "2026-12-30"},
+                        {row["date"] for row in rows if isinstance(row, dict)},
+                    )
+            invalid_filters: tuple[dict[str, Json], ...] = ({"month": "2026-12"}, {"count": 1})
+            for filters in invalid_filters:
+                invalid = await bridge.execute(
+                    Call("read_journal", {**filters, "last_30_days": True}, "invalid")
+                )
+                self.assertEqual(Outcome.CLARIFY, invalid.outcome)
+
+    async def test_monthly_contributions_needs_names_even_for_count_only(self) -> None:
+        def row(name: str, period: str = "december") -> list[str | int]:
+            return ["01.12.2026", name, "Приход", 1000, 1000, period, "Взнос", "Факт", ""]
+
+        with TemporaryDirectory() as directory:
+            for anonymous in (False, True):
+                setup = {
+                    "period_labels": {"2026-12-01": "december", "2026-11-01": "november"},
+                    "journal_rows": [
+                        row("Synthetic Resident"),
+                        row(" synthetic  resident "),
+                        row("анонимно", "november"),
+                    ]
+                    + ([row("Аноним")] if anonymous else []),
+                }
+                budget, _ = _budget(Path(directory) / f"{anonymous}.sqlite", setup)
+                bridge = GroupBudgetBridge(
+                    budget, BudgetTurn(201, "monthly", True), "https://t.me/test"
+                )
+                for include_names in (False, True):
+                    with self.subTest(anonymous=anonymous, include_names=include_names):
+                        result = await bridge.execute(
+                            Call(
+                                "read_monthly_contributions",
+                                {
+                                    "month": "2026-12",
+                                    "include_names": include_names,
+                                },
+                                "monthly",
+                            )
+                        )
+                        if anonymous:
+                            self.assertEqual(Outcome.CLARIFY, result.outcome)
+                            self.assertNotIn("count", result.data)
+                            self.assertNotIn("names", result.data)
+                        else:
+                            self.assertEqual(Outcome.OK, result.outcome)
+                            self.assertEqual(1, result.data["count"])
+                            self.assertIs(include_names, result.data["names_available"])
+                            self.assertEqual(
+                                ["Synthetic Resident"] if include_names else None,
+                                result.data["names"],
+                            )
+
+    async def test_group_balance_distinguishes_denial_from_a_read_failure(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            tape: list[str] = []
+
+            def read() -> JournalSnapshot:
+                tape.append("read")
+                raise OSError("journal unavailable")
+
+            budget = Budget(
+                store,
+                Identifiers(),
+                store,
+                _ROLES,
+                frozenset({"space"}),
+                journal=JournalView(read, store.journal_revision),
+            )
+            call = Call("read_balance", {}, "balance")
+            guest = GroupBudgetBridge(budget, BudgetTurn(201, "guest"), "https://t.me/test")
+            self.assertEqual(Outcome.FORBIDDEN, (await guest.execute(call)).outcome)
+            self.assertEqual(Outcome.FORBIDDEN, (await guest.execute(call)).outcome)
+            self.assertEqual([], tape)
+            (notice,) = store.notifications()
+            self.assertEqual(
+                ("guest", _ROLES.administrator_id, InabilityReason.FORBIDDEN),
+                (notice.source_ref, notice.destination, notice.reason),
+            )
+            member = GroupBudgetBridge(budget, BudgetTurn(201, "member", True), "https://t.me/test")
+            self.assertEqual(Outcome.FAILED, (await member.execute(call)).outcome)
+            self.assertEqual(["read"], tape)
 
     async def test_residents_can_read_names_and_monthly_transactions_from_group(self) -> None:
         fixture = _fixture("monthly-contribution-summary")

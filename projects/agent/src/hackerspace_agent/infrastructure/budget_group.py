@@ -2,6 +2,7 @@ import logging
 
 from hackerspace_backend.application.budget import Budget, BudgetTurn, InabilityReason
 
+from hackerspace_agent.budget_arguments import validate_arguments
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
 from hackerspace_agent.budget_trace import trace
 from hackerspace_agent.infrastructure.budget_analytics import AnalyticsTurn
@@ -63,6 +64,8 @@ class GroupBudgetBridge:
         }
 
     async def execute(self, call: Call) -> ToolResult:
+        if invalid := validate_arguments(call, GROUP_TOOLS):
+            return invalid
         if call.name == "report_journal" and self._analytics is not None:
             return await self._analytics.execute(self._budget, self._turn, call)
         if call.name == "read_resident_count":
@@ -76,6 +79,8 @@ class GroupBudgetBridge:
         if call.name == "read_balance":
             try:
                 snapshot = self._budget.recent_transactions(self._turn, count=1)
+            except PermissionError:
+                return ToolResult(Outcome.FORBIDDEN, {})
             except (OSError, ValueError) as error:
                 trace("backend.group_balance_error", level=logging.ERROR, error=error)
                 return ToolResult(Outcome.FAILED, {})

@@ -13,6 +13,7 @@ from hackerspace_backend.application.journal_report import (
     format_kzt,
 )
 
+from hackerspace_agent.budget_arguments import validate_arguments
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
 from hackerspace_agent.budget_trace import trace
 
@@ -25,8 +26,13 @@ REPORT_TOOL = Tool(
     "end exclusive. paid_on is the actual journal date; target_month requires whole months. "
     "Use purpose for the exact journal category, expense_article to group expenses by article, "
     "or resident with residents=[@handle, ...] to compare credited contributions. "
+    "Without purpose or purposes, resident reports count only credited Взнос rows. "
+    "Other groupings do not apply a default category filter. "
     "For donations by a handle, use group=resident and purpose=Донат. Pass purposes to combine "
-    "multiple incoming categories and receive a breakdown for each resident. "
+    "multiple incoming categories. The breakdown contains only matching resident/category pairs; "
+    "unmatched requested residents have zero totals in groups only. "
+    "On target_month, unknown_period_rows counts otherwise eligible rows excluded because "
+    "their target month cannot be mapped; no individual rows are returned. "
     "For the highest credited contributors use resident with top=3 or top=5 "
     "and omit residents. Pass chart_measure only if the user asks for a chart.",
     {
@@ -36,7 +42,7 @@ REPORT_TOOL = Tool(
             "end": {"type": "string"},
             "axis": {"enum": [item.value for item in DateAxis], "type": "string"},
             "status": {"enum": ["Факт", "План"], "type": "string"},
-            "purpose": {"type": "string"},
+            "purpose": {"type": "string", "minLength": 1},
             "group": {"enum": [item.value for item in ReportGroup], "type": "string"},
             "residents": {
                 "type": "array",
@@ -93,6 +99,8 @@ class AnalyticsTurn:
         self._completed = False
 
     async def execute(self, budget: Budget, turn: BudgetTurn, call: Call) -> ToolResult:
+        if invalid := validate_arguments(call, (REPORT_TOOL,)):
+            return invalid
         args = call.arguments
         if self._completed:
             return ToolResult(Outcome.CLARIFY, {"reason": "use_the_completed_report"})
@@ -115,7 +123,7 @@ class AnalyticsTurn:
                 date.fromisoformat(_string(args, "end")),
                 DateAxis(_string(args, "axis")),
                 _string(args, "status", "Факт"),
-                _string(args, "purpose") or None,
+                _string(args, "purpose") if "purpose" in args else None,
                 ReportGroup(_string(args, "group", "total")),
                 tuple(name for name in residents if isinstance(name, str)),
                 top,

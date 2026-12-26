@@ -86,16 +86,19 @@ the original record; different details for that source are rejected without chan
 
 ## Model tool inventory
 
+[Agent tool contracts](AGENT-TOOLS.md) are the complete inventory of runtime exposure,
+arguments, outcomes, effects and repeat behavior. The following summarizes the budget workflows.
+
 | Tool | Runtime boundary and effect |
 |---|---|
 | `show_resources` | Returns the static Black Ice directory. |
 | `read_journal` | Reads the Google Sheets balance and recent rows for residents, the accountant or the admin. |
-| `record_claim` | Records a provisional receipt, using attached facts when present. Can link the onward transfer from an intermediary. |
+| `record_claim` | Records a new provisional bank receipt, using attached facts when present, or returns the prior case for the same source (which may be a cash claim). A new onward receipt can link an intermediary route and propose credit for the route's resident and period. Telegram may store the first attachment reference even if a replay returns a cash case. |
 | `record_cash_claim` | Records actual cash handed to the accountant as a resident's claim. |
 | `record_intermediary_transfer` | Issues a route reference without recording funds received by Black Ice. |
 | `record_allocation` | Proposes a split or records the accountant's agreement. For an explicitly self-directed contribution from the payment submitter, pass `resident_id: "self"`. The backend binds this to the authenticated submitter even when membership lookup is unavailable. This does not verify membership, grant any other capability, or bypass accountant confirmation. Do not use `self` when the beneficiary is unclear or on another person's payment. |
 | `record_known_receipt` | Records the accountant's report of a received transfer. A repeated attachment can resolve the existing claim. |
-| `select_payment` | Allows the accountant to bind an explicit payment ID to the current turn without changing payment status. |
+| `select_payment` | Allows the accountant to select an explicit payment ID without changing payment status. Telegram can restore the selection when the accountant replies to a bound message. |
 | `confirm_receipt` | Records the accountant's confirmation for the bound payment. |
 | `list_pending_receipts` | Lists pending cases for the accountant. |
 | `confirm_receipts` | Records receipt for the selected pending cases, leaving agreement on allocation as a separate operation. |
@@ -146,22 +149,30 @@ names are grouped by normalized spelling, without assuming identity across alias
 With `HACKERSPACE_BUDGET_ANALYTICS_ENABLED=1`, `report_journal` is available to
 the same audiences as the journal. Pass `start` and exclusive `end` as ISO
 dates, and choose `paid_on` or `target_month`. Target-month boundaries must
-be the first day of a month. The default status is `Факт`. Reports accept a
-purpose and a grouping of `total`, `month`, `purpose`, `expense_article` or `resident`.
-For `resident`, supply up to 20 explicit Telegram handles in `residents`.
+be the first day of a month. The default status is `Факт`. Reports accept a category
+filter and a grouping of `total`, `month`, `purpose`, `expense_article` or `resident`.
+Without `purpose`, non-resident groupings apply no category filter (other grouping rules
+still apply). For `group=resident`, omitting both `purpose` and `purposes` selects only
+credited `Взнос` entries, for named residents or a ranking. An explicitly empty `purpose`
+is invalid before journal I/O, even when `purposes` is provided. For a named comparison,
+supply up to 20 explicit Telegram handles in `residents`.
 This grouping matches handles case-insensitively and totals contribution rows
 by the resident credited in the journal, including contribution reversals. Set `purpose=Донат` with explicit handles to total
 donations for the same period separately. Named comparisons accept `Взнос`, `Донат`,
 `Спонсор` and `D&D`. Use `purposes` instead of `purpose` for combined
 totals and the `by_resident_purpose` breakdown. Date axis, range and status apply to
-every category.
-The result includes a zero group for each requested handle without matching rows.
+every category. With multiple distinct categories, the breakdown contains only
+resident/category pairs with matching rows, not the full cross-product. The `groups`
+list still includes a zero aggregate for each explicitly requested handle without matches.
 Use `target_month` to report credit for the month it applies to.
 Expense-article grouping uses expense rows and groups unrecognized article
 labels under their journal purpose.
 
-The result contains totals, group breakdowns, transaction counts and any
-rows with unmapped target periods. Monetary values are returned in integer
+The result contains totals, group breakdowns and transaction counts, not individual rows.
+On `target_month`, `unknown_period_rows` counts rows that pass the non-date filters
+but have no resolvable target month. The report cannot place those rows in the requested
+range, so it excludes them from totals, groups, breakdowns and charts. The count is zero
+on `paid_on`, where target-period labels are not used. Monetary values are returned in integer
 tiyn and as formatted KZT strings. Optional `chart_measure` accepts
 `income_expense`, `income`, `expense`, `net` or `count`. Telegram can attach
 one chart per reply. The report tool checks a common limit of 370 groups before
