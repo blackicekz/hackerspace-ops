@@ -356,6 +356,22 @@ class SqliteBudgetStore:
             "DELETE FROM budget_intermediary WHERE id = ?", ((route[0],) for route in routes)
         )
 
+    @staticmethod
+    def _bind_receipt_fingerprint(
+        connection: sqlite3.Connection, fingerprint: str | None, payment_id: str
+    ) -> None:
+        if fingerprint is None:
+            return
+        connection.execute(
+            "INSERT OR IGNORE INTO budget_receipt_fingerprint VALUES (?, ?)",
+            (fingerprint, payment_id),
+        )
+        (owner,) = connection.execute(
+            "SELECT case_id FROM budget_receipt_fingerprint WHERE fingerprint = ?", (fingerprint,)
+        ).fetchone()
+        if owner != payment_id:
+            raise ValueError("receipt identifiers point to different payments")
+
     def record_claim(
         self, case: BudgetCase, *, route_id: str | None = None, fingerprint: str | None = None
     ) -> BudgetCase:
@@ -370,8 +386,14 @@ class SqliteBudgetStore:
                 existing = self._read(connection, str(matched[0]))
                 self._check_route(connection, route_id, existing.payment.id)
                 if not evidence.cash_handover and not existing.evidence.cash_handover:
+                    verified_fingerprint = (
+                        fingerprint if self._same_receipt(existing.evidence, evidence) else None
+                    )
+                    self._bind_receipt_fingerprint(
+                        connection, verified_fingerprint, existing.payment.id
+                    )
                     self._replace_provisional_routes(
-                        connection, source, submitter, route_id, fingerprint
+                        connection, source, submitter, route_id, verified_fingerprint
                     )
                 return existing
 
@@ -430,11 +452,7 @@ class SqliteBudgetStore:
             connection.execute(
                 "INSERT INTO budget_claim_source VALUES (?, ?)", (source, case.payment.id)
             )
-            if fingerprint is not None:
-                connection.execute(
-                    "INSERT OR IGNORE INTO budget_receipt_fingerprint VALUES (?, ?)",
-                    (fingerprint, case.payment.id),
-                )
+            self._bind_receipt_fingerprint(connection, fingerprint, case.payment.id)
             if not evidence.cash_handover and not case.evidence.cash_handover:
                 self._replace_provisional_routes(
                     connection, source, submitter, route_id, fingerprint

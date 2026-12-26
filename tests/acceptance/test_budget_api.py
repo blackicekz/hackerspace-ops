@@ -545,6 +545,90 @@ class BudgetApiTest(unittest.TestCase):
                 [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
             )
 
+    def test_source_replay_binds_direct_fingerprint_before_intermediary_retry(self) -> None:
+        direct = BudgetTurn(1, "direct-before-file", True)
+        opaque = BudgetTurn(1, "unknown-file", True)
+        evidence = ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        saved = self.budget.record_assertion(direct, evidence)
+        fingerprint = "shared-synthetic-bytes"
+        route = self.budget.record_intermediary(
+            opaque,
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="50000",
+            period=None,
+            receipt_fingerprint=fingerprint,
+        )
+        self.assertEqual(
+            saved,
+            self.budget.record_assertion(direct, evidence, fingerprint=fingerprint),
+        )
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(route.id)
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                opaque,
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+                receipt_fingerprint=fingerprint,
+            )
+        self.assertEqual((saved,), self.store.snapshot())
+
+    def test_mismatched_source_replay_does_not_bind_unrelated_attachment(self) -> None:
+        direct = BudgetTurn(1, "direct-before-file", True)
+        opaque = BudgetTurn(1, "unknown-file", True)
+        saved = self.budget.record_assertion(
+            direct, ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        )
+        fingerprint = "different-synthetic-bytes"
+        route = self.budget.record_intermediary(
+            opaque,
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="25000",
+            period=None,
+            receipt_fingerprint=fingerprint,
+        )
+        self.assertEqual(
+            saved,
+            self.budget.record_assertion(
+                direct,
+                ReceiptEvidence(25_000, self.payment_date, "space-recipient"),
+                fingerprint=fingerprint,
+            ),
+        )
+        self.assertEqual(
+            route,
+            self.budget.record_intermediary(
+                opaque,
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="25000",
+                period=None,
+                receipt_fingerprint=fingerprint,
+            ),
+        )
+        self.assertEqual((saved,), self.store.snapshot())
+
+    def test_source_replay_cannot_reassign_a_fingerprint_from_another_receipt(self) -> None:
+        first = BudgetTurn(1, "direct-before-file", True)
+        second = BudgetTurn(1, "other-direct-file", True)
+        evidence = ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        saved = self.budget.record_assertion(first, evidence)
+        other = self.budget.record_assertion(second, evidence, fingerprint="other-payment-file")
+        self.assertNotEqual(saved.payment.id, other.payment.id)
+        with self.assertRaisesRegex(ValueError, "receipt identifiers point to different payments"):
+            self.budget.record_assertion(first, evidence, fingerprint="other-payment-file")
+        self.assertEqual(
+            other,
+            self.budget.record_assertion(
+                BudgetTurn(1, "copied-other-file", True), evidence, fingerprint="other-payment-file"
+            ),
+        )
+        self.assertEqual(saved, self.store.get(saved.payment.id))
+
     def test_recognized_file_replaces_an_unlinked_route_from_a_different_source(self) -> None:
         fingerprint = "synthetic-shared-file"
         unknown = self.budget.record_intermediary(
