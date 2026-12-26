@@ -35,8 +35,13 @@ A replay with mismatched evidence does not bind the new file or supersede a rout
 based on that fingerprint; a cash case does not trigger bank-route replacement.
 A fingerprint already assigned to another payment, a linked or foreign-owned route
 that would have to be replaced, or an incompatible explicit `route_id` results in
-`clarify` without writing changes from that replay. Ordinary input and role checks
-still apply before replay handling.
+`clarify` without writing receipt, decision or linkage changes from that replay. For a
+routing conflict or an ineligible submitter of a matching direct bank receipt, including
+on an initial claim, the backend retains the verified routing source and compatible file
+evidence even though the receipt transaction is rolled back. This does not record cash,
+notify anyone of confirmation or bind a message to a case; it prevents new routes and
+blocks automatic linking of the conflicting unlinked route. Ordinary input and role
+checks still apply before replay handling.
 
 ### Telegram receipt side effects and retries
 
