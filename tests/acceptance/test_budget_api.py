@@ -658,6 +658,107 @@ class BudgetApiTest(unittest.TestCase):
             )
         self.assertEqual((), self.store.snapshot())
 
+    def test_conflicting_direct_claim_retains_routing_evidence_without_saving_payment(self) -> None:
+        fingerprint = "direct-file-previously-opaque"
+        route = self.budget.record_intermediary(
+            BudgetTurn(1, "opaque-original-message", True),
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="50000",
+            period=None,
+            receipt_fingerprint=fingerprint,
+        )
+        evidence = ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+            self.budget.record_assertion(
+                BudgetTurn(9, "recognized-copy", True),
+                evidence,
+                fingerprint=fingerprint,
+            )
+        self.assertEqual((), self.store.snapshot())
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                BudgetTurn(9, "opaque-reupload", True),
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+                receipt_fingerprint=fingerprint,
+            )
+        with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+            self.budget.record_assertion(
+                BudgetTurn(8, "unrelated-onward", True),
+                evidence,
+                route_id=route.id,
+            )
+        self.assertEqual((), self.store.snapshot())
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+
+    def test_conflicting_known_receipt_retains_routing_evidence_but_rolls_back_confirmation(
+        self,
+    ) -> None:
+        evidence = ReceiptEvidence(
+            50_000,
+            self.payment_date,
+            "space-recipient",
+            "test-bank-ref",
+            "Synthetic Payer",
+        )
+        claim = self.budget.record_assertion(BudgetTurn(9, "claim-before-file", True), evidence)
+        fingerprint = "direct-file-previously-opaque"
+        route = self.budget.record_intermediary(
+            BudgetTurn(1, "opaque-original-message", True),
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="50000",
+            period=None,
+            receipt_fingerprint=fingerprint,
+        )
+        with self.assertRaisesRegex(ValueError, "manual reconciliation"):
+            self.budget.record_known_receipt(
+                BudgetTurn(2, "recognized-copy", True),
+                evidence,
+                fingerprint=fingerprint,
+            )
+        self.assertEqual(
+            ReceiptStatus.CLAIMED, self.store.get(claim.payment.id).payment.decision.status
+        )
+        self.assertEqual((claim,), self.store.snapshot())
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                BudgetTurn(9, "opaque-reupload", True),
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+                receipt_fingerprint=fingerprint,
+            )
+
+    def test_unrelated_submitter_cannot_route_a_matched_bank_receipt_after_manual_review(
+        self,
+    ) -> None:
+        evidence = ReceiptEvidence(50_000, self.payment_date, "space-recipient", "test-bank-ref")
+        claim = self.budget.record_assertion(BudgetTurn(1, "original-claim", True), evidence)
+        fingerprint = "matching-receipt-from-another-submitter"
+        with self.assertRaisesRegex(ValueError, "transaction requires manual reconciliation"):
+            self.budget.record_assertion(
+                BudgetTurn(9, "recognized-copy", True),
+                evidence,
+                fingerprint=fingerprint,
+            )
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                BudgetTurn(9, "opaque-reupload", True),
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+                receipt_fingerprint=fingerprint,
+            )
+        self.assertEqual((claim,), self.store.snapshot())
+
     def test_recognized_recipient_also_reconciles_a_stored_direct_fingerprint(self) -> None:
         provisional_source = BudgetTurn(1, "file-not-downloaded", True)
         route = self.budget.record_intermediary(

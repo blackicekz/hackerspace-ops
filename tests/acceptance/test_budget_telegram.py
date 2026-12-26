@@ -450,6 +450,92 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(store.payment_for_message("telegram:201:2"))
             self.assertEqual(snapshot, store.snapshot())
 
+    async def test_direct_claim_conflict_blocks_opaque_reupload_and_stale_telegram_route(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            for actor in (201, 202, 205):
+                store.accept_provider_notice(actor)
+            budget = Budget(
+                store, TestIds(), store, BudgetRoles(202, 203, 204), frozenset({"space"})
+            )
+            reader = AsyncMock(spec=TestReceiptReader)
+            evidence = {
+                "amount": "50000",
+                "currency": "KZT",
+                "date": "2026-12-02",
+                "recipient": "space",
+            }
+            reader.extract.side_effect = [
+                {"status": "unavailable"},
+                evidence,
+                {"status": "unavailable"},
+                evidence,
+            ]
+
+            def route(call_id: str) -> Call:
+                return Call(
+                    "record_intermediary_transfer",
+                    {
+                        "intermediary_id": 202,
+                        "asset": "KZT",
+                        "reported_amount": "50000",
+                    },
+                    call_id,
+                )
+
+            model = ScriptedModel(
+                route("provisional"),
+                Reply("Предварительный маршрут."),
+                Call("record_claim", {}, "recognize-copy"),
+                Reply("Нужна ручная сверка."),
+                route("try-opaque-copy"),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = TelegramBudget(
+                budget, store, BudgetLoop(model, BUDGET_TOOLS), reader, -100123, 202
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+
+            async def upload(message_id: int, actor: int, color: str = "white") -> None:
+                image = BytesIO()
+                Image.new("RGB", (32, 32), color).save(image, format="JPEG")
+                bot.get_file.return_value.download_as_bytearray.return_value = bytearray(
+                    image.getvalue()
+                )
+                update = private_update(message_id, "", actor=actor)
+                update.message.photo = (MagicMock(file_id=f"receipt-{message_id}"),)
+                await runtime.handle(update, bot)
+
+            await upload(2, 201)
+            provisional = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.OK, provisional.outcome)
+            route_id = provisional.data["route_id"]
+            assert isinstance(route_id, str)
+            original_route = store.get_intermediary(route_id)
+            await upload(3, 205)
+            self.assertEqual(Outcome.CLARIFY, model.received_exchanges[-1][-1].result.outcome)
+            self.assertEqual((), store.snapshot())
+            await upload(4, 205)
+            reupload = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, reupload.outcome)
+            self.assertEqual("direct_space_receipt", reupload.data["reason"])
+            model.actions.extend(
+                [
+                    Call("record_claim", {"route_id": route_id}, "link-stale-route"),
+                    Reply("Нужна ручная сверка."),
+                ]
+            )
+            await upload(5, 202, "black")
+            self.assertEqual(Outcome.CLARIFY, model.received_exchanges[-1][-1].result.outcome)
+            self.assertEqual(original_route, store.get_intermediary(route_id))
+            self.assertEqual((), store.snapshot())
+            self.assertIsNone(store.payment_for_message("telegram:205:3"))
+            self.assertIsNone(store.payment_for_message("telegram:202:5"))
+            bot.send_photo.assert_not_awaited()
+
     async def test_configured_expense_recorder_can_finish_receipt_after_clarifying(self) -> None:
         with TemporaryDirectory() as directory:
             env = {
