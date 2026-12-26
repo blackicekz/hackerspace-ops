@@ -28,9 +28,10 @@ A trusted bank attachment with a configured space recipient is remembered for ro
 separately from checking the authority to link an onward route, change a receipt or report
 an intermediary transfer. An unauthorized attempt is still `forbidden`; its observation
 does not attach or retire a route or issue any receipt notice, and a subsequent opaque
-reupload cannot open an intermediary route. For a bank-claim tool, incomplete payment
-fields can still require clarification; a trusted recipient and file fingerprint remain
-routing facts even when other fields cannot be read.
+reupload cannot open an intermediary route. The bridge forwards the trusted recipient
+and fingerprint before asking the model or validating receipt-tool arguments. Invalid tool
+arguments or incomplete payment fields still require clarification, but an opaque
+reupload is refused even if the first turn only replied and did not call a tool.
 
 For `record_claim` and `record_known_receipt`, a same-source replay keeps the existing
 payment and its decision (including a claimed or cash case). Under the [backend
