@@ -131,6 +131,10 @@ class BudgetRepository(Protocol):
         self, transfer: IntermediaryTransfer, *, receipt_fingerprint: str | None = None
     ) -> IntermediaryTransfer: ...
 
+    def reconcile_direct_route(
+        self, source_ref: str, resident_id: int, fingerprint: str | None
+    ) -> None: ...
+
     def get_intermediary(self, transfer_id: str) -> IntermediaryTransfer: ...
 
     def record_claim(
@@ -236,6 +240,9 @@ class Budget:
         if not turn.is_resident:
             self._forbid(turn)
         if receipt_recipient_ref and self.is_configured_recipient(receipt_recipient_ref):
+            self._repository.reconcile_direct_route(
+                turn.source_ref, turn.actor_id, receipt_fingerprint
+            )
             raise DirectSpaceReceipt("record the receipt as a direct transfer to the space")
         if intermediary_id is not None and intermediary_username is not None:
             raise ValueError("provide one intermediary reference")

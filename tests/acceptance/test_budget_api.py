@@ -565,6 +565,43 @@ class BudgetApiTest(unittest.TestCase):
                 [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
             )
 
+    def test_recognized_recipient_also_reconciles_a_stored_direct_fingerprint(self) -> None:
+        provisional_source = BudgetTurn(1, "file-not-downloaded", True)
+        route = self.budget.record_intermediary(
+            provisional_source,
+            intermediary_id=8,
+            asset="KZT",
+            reported_amount="50000",
+            period=None,
+        )
+        fingerprint = "same-synthetic-file"
+        saved = self.budget.record_assertion(
+            BudgetTurn(1, "saved-direct-file", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+            fingerprint=fingerprint,
+        )
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                provisional_source,
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+                receipt_recipient_ref="space-recipient",
+                receipt_fingerprint=fingerprint,
+            )
+        with self.assertRaises(KeyError):
+            self.store.get_intermediary(route.id)
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                provisional_source,
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+            )
+        self.assertEqual((saved,), self.store.snapshot())
+
     def test_source_replay_binds_direct_fingerprint_before_intermediary_retry(self) -> None:
         direct = BudgetTurn(1, "direct-before-file", True)
         opaque = BudgetTurn(1, "unknown-file", True)

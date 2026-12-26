@@ -279,26 +279,41 @@ class SqliteBudgetStore:
         self, transfer: IntermediaryTransfer, *, receipt_fingerprint: str | None = None
     ) -> IntermediaryTransfer:
         with self._connection(write=True) as connection:
-            direct_receipt = connection.execute(
-                "SELECT 1 FROM budget_direct_route_source WHERE source_ref = ? "
-                "UNION ALL SELECT 1 FROM budget_case WHERE cash_handover = 0 AND id IN ("
-                "SELECT case_id FROM budget_claim_source WHERE source_ref = ? "
-                "UNION SELECT case_id FROM budget_receipt_fingerprint WHERE fingerprint = ?)",
-                (transfer.source_ref, transfer.source_ref, receipt_fingerprint),
-            ).fetchone()
-            if direct_receipt is None:
+            if not self._reconcile_direct_route(
+                connection, transfer.source_ref, transfer.resident_id, receipt_fingerprint
+            ):
                 return self._save_intermediary(connection, transfer, receipt_fingerprint)
-            connection.execute(
-                "INSERT OR IGNORE INTO budget_direct_route_source VALUES (?)",
-                (transfer.source_ref,),
-            )
-            connection.execute(
-                "DELETE FROM budget_intermediary WHERE source_ref = ? "
-                "AND resident_id = ? AND case_id IS NULL",
-                (transfer.source_ref, transfer.resident_id),
-            )
         # Commit the routing fact even when the caller receives a refusal.
         raise DirectSpaceReceipt("the source or attachment identifies a direct receipt")
+
+    def reconcile_direct_route(
+        self, source_ref: str, resident_id: int, fingerprint: str | None
+    ) -> None:
+        with self._connection(write=True) as connection:
+            self._reconcile_direct_route(connection, source_ref, resident_id, fingerprint)
+
+    @staticmethod
+    def _reconcile_direct_route(
+        connection: sqlite3.Connection, source_ref: str, resident_id: int, fingerprint: str | None
+    ) -> bool:
+        direct_receipt = connection.execute(
+            "SELECT 1 FROM budget_direct_route_source WHERE source_ref = ? "
+            "UNION ALL SELECT 1 FROM budget_case WHERE cash_handover = 0 AND id IN ("
+            "SELECT case_id FROM budget_claim_source WHERE source_ref = ? "
+            "UNION SELECT case_id FROM budget_receipt_fingerprint WHERE fingerprint = ?)",
+            (source_ref, source_ref, fingerprint),
+        ).fetchone()
+        if direct_receipt is None:
+            return False
+        connection.execute(
+            "INSERT OR IGNORE INTO budget_direct_route_source VALUES (?)", (source_ref,)
+        )
+        connection.execute(
+            "DELETE FROM budget_intermediary WHERE source_ref = ? "
+            "AND resident_id = ? AND case_id IS NULL",
+            (source_ref, resident_id),
+        )
+        return True
 
     def _save_intermediary(
         self,
