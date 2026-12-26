@@ -229,6 +229,110 @@ class BudgetStatisticsTranscriptTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(17_200, result.exchanges[0].result.data["balance_kzt"])
             self.assertTrue(reads)
 
+    async def test_journal_month_reports_full_match_count_and_rolling_window_has_no_row_cap(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+
+            def row(day: str) -> list[str | int]:
+                return [
+                    day,
+                    "Synthetic resident",
+                    "Приход",
+                    1000,
+                    1000,
+                    "month",
+                    "Взнос",
+                    "Факт",
+                    "",
+                ]
+
+            budget, _ = _budget(
+                Path(directory) / "budget.sqlite",
+                {
+                    "journal_rows": [
+                        row("31.12.2026"),
+                        row("30.12.2026"),
+                        *[row("15.12.2026") for _ in range(204)],
+                        row("01.12.2026"),
+                        row("30.11.2026"),
+                    ]
+                },
+            )
+            bridge = GroupBudgetBridge(
+                budget,
+                BudgetTurn(201, "journal-windows", True, local_date=date(2026, 12, 30)),
+                "https://t.me/test",
+            )
+            examples: tuple[tuple[dict[str, Json], int, int | None], ...] = (
+                ({}, 20, None),
+                ({"month": "2026-12"}, 200, 207),
+                ({"month": "2026-12", "count": 2, "last_30_days": False}, 2, 207),
+                ({"last_30_days": True}, 206, None),
+            )
+            for args, expected_rows, expected_matches in examples:
+                result = await bridge.execute(Call("read_journal", args, "journal"))
+                self.assertEqual(Outcome.OK, result.outcome)
+                self.assertEqual(expected_matches, result.data["matching_count"])
+                rows = result.data["transactions"]
+                assert isinstance(rows, list)
+                self.assertEqual(expected_rows, len(rows))
+                if args.get("last_30_days") is True:
+                    self.assertEqual(
+                        {"2026-12-01", "2026-12-15", "2026-12-30"},
+                        {row["date"] for row in rows if isinstance(row, dict)},
+                    )
+            invalid_filters: tuple[dict[str, Json], ...] = ({"month": "2026-12"}, {"count": 1})
+            for filters in invalid_filters:
+                invalid = await bridge.execute(
+                    Call("read_journal", {**filters, "last_30_days": True}, "invalid")
+                )
+                self.assertEqual(Outcome.CLARIFY, invalid.outcome)
+
+    async def test_monthly_contributions_needs_names_even_for_count_only(self) -> None:
+        def row(name: str, period: str = "december") -> list[str | int]:
+            return ["01.12.2026", name, "Приход", 1000, 1000, period, "Взнос", "Факт", ""]
+
+        with TemporaryDirectory() as directory:
+            for anonymous in (False, True):
+                setup = {
+                    "period_labels": {"2026-12-01": "december", "2026-11-01": "november"},
+                    "journal_rows": [
+                        row("Synthetic Resident"),
+                        row(" synthetic  resident "),
+                        row("анонимно", "november"),
+                    ]
+                    + ([row("Аноним")] if anonymous else []),
+                }
+                budget, _ = _budget(Path(directory) / f"{anonymous}.sqlite", setup)
+                bridge = GroupBudgetBridge(
+                    budget, BudgetTurn(201, "monthly", True), "https://t.me/test"
+                )
+                for include_names in (False, True):
+                    with self.subTest(anonymous=anonymous, include_names=include_names):
+                        result = await bridge.execute(
+                            Call(
+                                "read_monthly_contributions",
+                                {
+                                    "month": "2026-12",
+                                    "include_names": include_names,
+                                },
+                                "monthly",
+                            )
+                        )
+                        if anonymous:
+                            self.assertEqual(Outcome.CLARIFY, result.outcome)
+                            self.assertNotIn("count", result.data)
+                            self.assertNotIn("names", result.data)
+                        else:
+                            self.assertEqual(Outcome.OK, result.outcome)
+                            self.assertEqual(1, result.data["count"])
+                            self.assertIs(include_names, result.data["names_available"])
+                            self.assertEqual(
+                                ["Synthetic Resident"] if include_names else None,
+                                result.data["names"],
+                            )
+
     async def test_group_balance_distinguishes_denial_from_a_read_failure(self) -> None:
         with TemporaryDirectory() as directory:
             store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
