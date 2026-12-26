@@ -38,7 +38,7 @@ an intermediary transfer. An unauthorized attempt is still `forbidden`; its obse
 does not attach or retire a route or issue any receipt notice, and a subsequent opaque
 reupload cannot open an intermediary route. The bridge forwards the trusted recipient
 and any available fingerprint before asking the model or validating receipt-tool arguments.
-A known direct fingerprint or a bound bank payment marks the current source as direct even
+A known direct fingerprint or explicitly bound bank payment marks the current source as direct even
 if the recipient is unreadable and no tool is called.
 If there is no fingerprint, recipient recognition still blocks later attempts from the same
 trusted source, but does not classify any other source. Invalid tool
@@ -69,8 +69,10 @@ checks still apply before replay handling.
 
 ### Telegram receipt side effects and retries
 
-A private Telegram turn can persist message-to-case bindings for its source and replies,
-so later replies can resume the selected case. This does not change receipt state. The CLI
+A private Telegram turn can persist explicit message-to-case bindings for its source and
+replies, so later replies can resume the selected case. The automatic sole-pending-claim
+hint is context only until a successful case selection or update; it does not bind an
+unrelated message or disallow an independent intermediary report. This does not change receipt state. The CLI
 returns the case ID and uses an explicit case argument for a later invocation.
 
 - **Accountant review cards (`record_claim`, `record_cash_claim`, `record_allocation`):**
