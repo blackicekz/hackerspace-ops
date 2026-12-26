@@ -606,6 +606,64 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(store.payment_for_message("telegram:201:4"))
             bot.send_message.assert_not_awaited()
 
+    async def test_recognized_bank_replay_of_cash_case_blocks_opaque_telegram_copy(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            for actor in (201, 205):
+                store.accept_provider_notice(actor)
+            budget = Budget(
+                store, TestIds(), store, BudgetRoles(202, 203, 204), frozenset({"space"})
+            )
+            cash = budget.record_cash_claim(
+                BudgetTurn(201, "telegram:201:2", True, local_date=date(2026, 12, 2)),
+                amount=40_000,
+            )
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [
+                {"amount": "50000", "currency": "KZT", "date": "2026-12-02", "recipient": "space"},
+                {"status": "unavailable"},
+            ]
+            model = ScriptedModel(
+                Call("record_claim", {}, "cash-source-bank-replay"),
+                Reply("Сверил заявление."),
+                Call(
+                    "record_intermediary_transfer",
+                    {
+                        "intermediary_id": 202,
+                        "asset": "KZT",
+                        "reported_amount": "50000",
+                    },
+                    "opaque-reupload",
+                ),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = TelegramBudget(
+                budget, store, BudgetLoop(model, BUDGET_TOOLS), reader, -100123, 202
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            image = BytesIO()
+            Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+            bot.get_file.return_value.download_as_bytearray.return_value = bytearray(
+                image.getvalue()
+            )
+            bot.send_photo.return_value.message_id = 301
+            replay = private_update(2, "", actor=201)
+            replay.message.photo = (MagicMock(file_id="first-photo"),)
+            await runtime.handle(replay, bot)
+            self.assertEqual(Outcome.OK, model.received_exchanges[-1][-1].result.outcome)
+            self.assertEqual((cash,), store.snapshot())
+            duplicate = private_update(3, "", actor=205)
+            duplicate.message.photo = (MagicMock(file_id="other-photo"),)
+            await runtime.handle(duplicate, bot)
+            refused = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, refused.outcome)
+            self.assertEqual("direct_space_receipt", refused.data["reason"])
+            self.assertEqual((cash,), store.snapshot())
+            self.assertIsNone(store.payment_for_message("telegram:205:3"))
+            bot.send_photo.assert_awaited_once()
+            self.assertIn("40000 ₸ наличными", bot.send_photo.await_args.kwargs["caption"])
+
     async def test_configured_expense_recorder_can_finish_receipt_after_clarifying(self) -> None:
         with TemporaryDirectory() as directory:
             env = {

@@ -501,13 +501,23 @@ class SqliteBudgetStore:
                 verified_fingerprint = (
                     fingerprint if self._same_receipt(existing.evidence, evidence) else None
                 )
-                self._check_route(connection, route_id, existing.payment.id, verified_fingerprint)
+                self._check_route(connection, route_id, existing.payment.id, fingerprint)
                 if not evidence.cash_handover and not existing.evidence.cash_handover:
                     self._bind_receipt_fingerprint(
                         connection, verified_fingerprint, existing.payment.id
                     )
                     self._replace_provisional_routes(
                         connection, source, submitter, route_id, verified_fingerprint
+                    )
+                if (
+                    verified_fingerprint is None
+                    and fingerprint is not None
+                    and not evidence.cash_handover
+                    and evidence.recipient_ref is not None
+                ):
+                    # A direct attachment is not necessarily evidence for the case at this source.
+                    self._retain_direct_routing_evidence(
+                        connection, source, submitter, fingerprint, retire_provisional=False
                     )
                 return existing
 
@@ -527,7 +537,10 @@ class SqliteBudgetStore:
                 decision = case.payment.decision
                 known_receipt = decision.status is ReceiptStatus.CONFIRMED
                 if not self._same_receipt(existing.evidence, evidence):
-                    raise ValueError("existing transaction requires manual reconciliation")
+                    message = "existing transaction requires manual reconciliation"
+                    if fingerprint is not None:
+                        raise _ReceiptConflictWithRoutingEvidence(fingerprint, message)
+                    raise ValueError(message)
                 if (
                     not known_receipt
                     and existing.submitted_by != case.submitted_by

@@ -923,17 +923,45 @@ class BudgetApiTest(unittest.TestCase):
                 fingerprint=fingerprint,
             ),
         )
-        self.assertEqual(
-            route,
+        self.assertEqual(route, self.store.get_intermediary(route.id))
+        with self.assertRaises(DirectSpaceReceipt):
             self.budget.record_intermediary(
-                opaque,
+                BudgetTurn(1, "different-file-forward", True),
                 intermediary_id=8,
                 asset="KZT",
                 reported_amount="25000",
                 period=None,
                 receipt_fingerprint=fingerprint,
-            ),
+            )
+        self.assertEqual((saved,), self.store.snapshot())
+        separate = self.budget.record_assertion(
+            BudgetTurn(1, "correct-source-for-other-receipt", True),
+            ReceiptEvidence(25_000, self.payment_date, "space-recipient"),
+            fingerprint=fingerprint,
         )
+        self.assertNotEqual(saved.payment.id, separate.payment.id)
+
+    def test_direct_file_with_conflicting_bank_evidence_is_not_bound_or_routable(self) -> None:
+        saved = self.budget.record_assertion(
+            BudgetTurn(1, "first-claim", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient", "reference"),
+        )
+        fingerprint = "direct-file-with-different-amount"
+        with self.assertRaisesRegex(ValueError, "transaction requires manual reconciliation"):
+            self.budget.record_assertion(
+                BudgetTurn(1, "conflicting-bank-details", True),
+                ReceiptEvidence(25_000, self.payment_date, "space-recipient", "reference"),
+                fingerprint=fingerprint,
+            )
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                BudgetTurn(9, "opaque-reupload", True),
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="25000",
+                period=None,
+                receipt_fingerprint=fingerprint,
+            )
         self.assertEqual((saved,), self.store.snapshot())
 
     def test_source_replay_cannot_reassign_a_fingerprint_from_another_receipt(self) -> None:
@@ -1038,6 +1066,28 @@ class BudgetApiTest(unittest.TestCase):
         self.assertTrue(reclassified.evidence.cash_handover)
         self.assertEqual((cash,), self.store.snapshot())
         self.assertEqual(route, self.store.get_intermediary(route.id))
+
+    def test_cash_replay_retains_direct_routing_without_binding_the_file_to_cash(self) -> None:
+        turn = BudgetTurn(1, "cash-before-file", True, local_date=self.payment_date)
+        cash = self.budget.record_cash_claim(turn, amount=40_000)
+        bank = ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        fingerprint = "direct-file-at-cash-source"
+        self.assertEqual(cash, self.budget.record_assertion(turn, bank, fingerprint=fingerprint))
+        forwarded = BudgetTurn(9, "another-residents-reupload", True)
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                forwarded,
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+                receipt_fingerprint=fingerprint,
+            )
+        self.assertEqual((cash,), self.store.snapshot())
+        distinct = self.budget.record_assertion(forwarded, bank, fingerprint=fingerprint)
+        self.assertNotEqual(cash.payment.id, distinct.payment.id)
+        self.assertEqual(bank, distinct.evidence)
+        self.assertEqual(cash, self.store.get(cash.payment.id))
 
     def test_direct_receipt_does_not_replace_an_intermediary_with_an_onward_receipt(self) -> None:
         turn = BudgetTurn(1, "linked-route-source", is_resident=True)
