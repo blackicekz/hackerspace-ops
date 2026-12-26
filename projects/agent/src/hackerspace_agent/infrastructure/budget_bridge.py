@@ -16,6 +16,7 @@ from hackerspace_backend.domain.budget_expense import ExpensePurpose
 from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, ReceiptStatus
 from hackerspace_backend.domain.budget_refund import ContributionSource, RefundLimit, RefundLine
 
+from hackerspace_agent.budget_arguments import reject_undeclared_arguments
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
 from hackerspace_agent.budget_trace import trace
 from hackerspace_agent.infrastructure.budget_analytics import AnalyticsTurn
@@ -457,6 +458,8 @@ class BudgetBridge:
         data = call.arguments
         try:
             match call.name:
+                case _ if (invalid := reject_undeclared_arguments(call, BUDGET_TOOLS)) is not None:
+                    return invalid
                 case "read_resident_count":
                     return await resident_count(self._budget, self._turn, self._member_count)
                 case "read_monthly_contributions":

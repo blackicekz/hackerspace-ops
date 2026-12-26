@@ -50,6 +50,7 @@ class BudgetToolContractTest(unittest.TestCase):
                 self.assertIn(kind, {"read", "bind", "write"})
                 if scope != "private":
                     self.assertEqual("read", kind)
+                self.assertIs(tool.parameters.get("additionalProperties"), False)
                 properties = tool.parameters["properties"]
                 assert isinstance(properties, dict)
                 documented = set(re.findall(r"`([a-z_][a-z_0-9]*)`", arguments))

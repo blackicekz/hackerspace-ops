@@ -19,7 +19,7 @@ from hackerspace_agent.budget_loop import (
     Request,
 )
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS, BudgetBridge
-from hackerspace_agent.infrastructure.budget_group import GroupBudgetBridge
+from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS, GroupBudgetBridge
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn, InabilityReason
 from hackerspace_backend.application.budget_journal import (
@@ -134,6 +134,49 @@ class BudgetStatisticsTranscriptTest(unittest.IsolatedAsyncioTestCase):
                 Reply("@resident_one и @resident_two."),
             ),
         )
+
+    async def test_group_balance_rejects_undeclared_arguments_before_reading_journal(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            reads: list[str] = []
+
+            def read() -> JournalSnapshot:
+                reads.append("read")
+                return JournalSnapshot(17_200, ())
+
+            budget = Budget(
+                store,
+                Identifiers(),
+                store,
+                _ROLES,
+                frozenset({"space"}),
+                journal=JournalView(read, store.journal_revision),
+            )
+            bridge = GroupBudgetBridge(
+                budget, BudgetTurn(201, "balance", True), "https://t.me/test"
+            )
+            invalid = BudgetLoop(
+                ScriptedModel(
+                    Call("read_balance", {"ignored": True}, "invalid"), Reply("Уточните.")
+                ),
+                GROUP_TOOLS,
+            )
+            result = await invalid.run(Request("Какой баланс?"), bridge)
+            self.assertEqual(Outcome.CLARIFY, result.exchanges[0].result.outcome)
+            self.assertEqual(
+                {"reason": "undeclared_argument", "field": "ignored"},
+                result.exchanges[0].result.data,
+            )
+            self.assertEqual([], reads)
+            self.assertEqual((), store.notifications())
+            valid = BudgetLoop(
+                ScriptedModel(Call("read_balance", {}, "valid"), Reply("Баланс прочитан.")),
+                GROUP_TOOLS,
+            )
+            result = await valid.run(Request("Какой баланс?"), bridge)
+            self.assertEqual(Outcome.OK, result.exchanges[0].result.outcome)
+            self.assertEqual(17_200, result.exchanges[0].result.data["balance_kzt"])
+            self.assertEqual(["read"], reads)
 
     async def test_group_balance_distinguishes_denial_from_a_read_failure(self) -> None:
         with TemporaryDirectory() as directory:

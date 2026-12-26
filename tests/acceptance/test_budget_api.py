@@ -56,6 +56,51 @@ class BudgetApiTest(unittest.TestCase):
         )
         self.payment_date = date(2026, 12, 2)
 
+    def test_undeclared_payment_tool_arguments_never_write_financial_state(self) -> None:
+        claim = self.budget.record_assertion(
+            BudgetTurn(1, "claimed-receipt", True),
+            ReceiptEvidence(50_000, self.payment_date, "space-recipient"),
+        )
+        accountant = BudgetTurn(2, "accountant-action", payment_id=claim.payment.id)
+        for call in (
+            Call("mark_not_received", {"received": True}, "invalid-nonreceipt"),
+            Call(
+                "record_allocation",
+                {
+                    "lines": [
+                        {
+                            "purpose": "donation",
+                            "amount": 50_000,
+                            "received": True,
+                        }
+                    ]
+                },
+                "invalid-allocation",
+            ),
+        ):
+            with self.subTest(call=call.name):
+                loop = BudgetLoop(ScriptedModel(call, Reply("Уточните.")), BUDGET_TOOLS)
+                result = asyncio.run(
+                    loop.run(Request("Проверь платёж"), BudgetBridge(self.budget, accountant))
+                )
+                rejected = result.exchanges[0].result
+                self.assertEqual(Outcome.CLARIFY, rejected.outcome)
+                field = "received" if call.name == "mark_not_received" else "lines[0].received"
+                self.assertEqual({"reason": "undeclared_argument", "field": field}, rejected.data)
+                self.assertEqual((claim,), self.store.snapshot())
+                self.assertEqual((), self.store.notifications())
+        valid = BudgetLoop(
+            ScriptedModel(Call("mark_not_received", {}, "valid-nonreceipt"), Reply("Не получено.")),
+            BUDGET_TOOLS,
+        )
+        result = asyncio.run(
+            valid.run(Request("Не получено"), BudgetBridge(self.budget, accountant))
+        )
+        self.assertEqual(Outcome.OK, result.exchanges[0].result.outcome)
+        payment = self.store.get(claim.payment.id).payment
+        self.assertEqual(ReceiptStatus.NOT_RECEIVED, payment.decision.status)
+        self.assertEqual(0, payment.cash_amount)
+
     def test_accountant_records_dnd_batch_and_projects_master_held_turnover(self) -> None:
         args: dict[str, Json] = {
             "paid_on": "2026-12-01",
@@ -422,11 +467,20 @@ class BudgetApiTest(unittest.TestCase):
             )
             self.assertEqual(Outcome.OK, outcome.outcome)
             self.assertIsNotNone(guest.payment_id)
-            denied = await guest.execute(
+            spoofed = await guest.execute(
                 Call(
                     "confirm_receipt",
                     {"amount": 25_000, "received_on": "2026-12-02", "actor_id": 2},
                     "model-confirm",
+                )
+            )
+            self.assertEqual(Outcome.CLARIFY, spoofed.outcome)
+            self.assertEqual("actor_id", spoofed.data["field"])
+            denied = await guest.execute(
+                Call(
+                    "confirm_receipt",
+                    {"amount": 25_000, "received_on": "2026-12-02"},
+                    "guest-confirm",
                 )
             )
             self.assertEqual(Outcome.FORBIDDEN, denied.outcome)

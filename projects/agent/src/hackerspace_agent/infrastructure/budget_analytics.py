@@ -13,6 +13,7 @@ from hackerspace_backend.application.journal_report import (
     format_kzt,
 )
 
+from hackerspace_agent.budget_arguments import reject_undeclared_arguments
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
 from hackerspace_agent.budget_trace import trace
 
@@ -93,6 +94,8 @@ class AnalyticsTurn:
         self._completed = False
 
     async def execute(self, budget: Budget, turn: BudgetTurn, call: Call) -> ToolResult:
+        if invalid := reject_undeclared_arguments(call, (REPORT_TOOL,)):
+            return invalid
         args = call.arguments
         if self._completed:
             return ToolResult(Outcome.CLARIFY, {"reason": "use_the_completed_report"})

@@ -12,8 +12,12 @@ administrator; the additional expense role does not grant that access on its own
 Unless stated otherwise, write amounts are positive whole KZT, dates are ISO, and target
 months are ISO first-of-month dates. `case view` includes the case ID, receipt status,
 claimed/confirmed totals, payer, method, allocation state, allocation lines and factual
-contribution positions. Invalid, missing or conflicting facts produce `clarify`; an
-operation-specific permission failure produces `forbidden`; reported I/O failures normally
+contribution positions. The tool bridge rejects undeclared arguments, including fields
+inside allocation, collection and refund rows, before invoking the requested operation. No-argument tools
+require `{}`. An undeclared argument returns `clarify` with `reason: undeclared_argument`
+and the offending `field` path, without reading the requested journal or writing payment decisions. Declared arguments are interpreted by the existing operation-specific rules:
+invalid, missing or conflicting facts produce `clarify`; a permission failure produces
+`forbidden`; reported I/O failures normally
 produce `failed` (see report exception below). An unexpected exception may abort a turn.
 None of those outcomes constitutes a successful financial write. Read-only tools do not update financial records. Permission refusals and terminal
 failures can still persist an administrator notice, deduplicated by the trusted source,

@@ -2,6 +2,7 @@ import logging
 
 from hackerspace_backend.application.budget import Budget, BudgetTurn, InabilityReason
 
+from hackerspace_agent.budget_arguments import reject_undeclared_arguments
 from hackerspace_agent.budget_loop import Call, Json, Outcome, Tool, ToolResult
 from hackerspace_agent.budget_trace import trace
 from hackerspace_agent.infrastructure.budget_analytics import AnalyticsTurn
@@ -63,6 +64,8 @@ class GroupBudgetBridge:
         }
 
     async def execute(self, call: Call) -> ToolResult:
+        if invalid := reject_undeclared_arguments(call, GROUP_TOOLS):
+            return invalid
         if call.name == "report_journal" and self._analytics is not None:
             return await self._analytics.execute(self._budget, self._turn, call)
         if call.name == "read_resident_count":
