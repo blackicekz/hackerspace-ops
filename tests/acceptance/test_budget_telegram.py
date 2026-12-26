@@ -33,7 +33,7 @@ from hackerspace_backend.application.budget_journal import (
     JournalTransaction,
     JournalView,
 )
-from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose
+from hackerspace_backend.domain.budget_payment import AllocationLine, Purpose, ReceiptStatus
 from PIL import Image
 from telegram import Bot, Message, MessageOriginUser, Update, User
 from telegram.constants import ChatAction
@@ -535,6 +535,76 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(store.payment_for_message("telegram:205:3"))
             self.assertIsNone(store.payment_for_message("telegram:202:5"))
             bot.send_photo.assert_not_awaited()
+
+    async def test_not_received_file_replay_is_not_a_telegram_intermediary_route(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            for actor in (201, 202):
+                store.accept_provider_notice(actor)
+            budget = Budget(
+                store, TestIds(), store, BudgetRoles(202, 203, 204), frozenset({"space"})
+            )
+            claim = budget.record_assertion(
+                BudgetTurn(201, "original-claim", True),
+                ReceiptEvidence(
+                    50_000, date(2026, 12, 2), "space", "test-bank-ref", "Synthetic Payer"
+                ),
+            )
+            saved = budget.record_receipt_decision(
+                BudgetTurn(202, "not-received", payment_id=claim.payment.id),
+                ReceiptStatus.NOT_RECEIVED,
+            )
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [
+                {
+                    "amount": "50000",
+                    "currency": "KZT",
+                    "date": "2026-12-02",
+                    "recipient": "space",
+                    "transaction_ref": "test-bank-ref",
+                    "sender": "Synthetic Payer",
+                },
+                {"status": "unavailable"},
+            ]
+            model = ScriptedModel(
+                Call("record_known_receipt", {}, "late-file"),
+                Call(
+                    "record_intermediary_transfer",
+                    {
+                        "intermediary_id": 202,
+                        "asset": "KZT",
+                        "reported_amount": "50000",
+                    },
+                    "reupload",
+                ),
+                Reply("Это прямая квитанция."),
+            )
+            runtime = TelegramBudget(
+                budget, store, BudgetLoop(model, BUDGET_TOOLS), reader, -100123, 202
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            image = BytesIO()
+            Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+            bot.get_file.return_value.download_as_bytearray.return_value = bytearray(
+                image.getvalue()
+            )
+            late = private_update(3, "", actor=202)
+            late.message.photo = (MagicMock(file_id="late-file"),)
+            await runtime.handle(late, bot)
+            self.assertIn(
+                "Решение о поступлении не записано", late.message.reply_text.await_args.args[0]
+            )
+            duplicate = private_update(4, "", actor=201)
+            duplicate.message.photo = (MagicMock(file_id="reupload"),)
+            await runtime.handle(duplicate, bot)
+            refused_route = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, refused_route.outcome)
+            self.assertEqual("direct_space_receipt", refused_route.data["reason"])
+            self.assertEqual((saved,), store.snapshot())
+            self.assertIsNone(store.payment_for_message("telegram:202:3"))
+            self.assertIsNone(store.payment_for_message("telegram:201:4"))
+            bot.send_message.assert_not_awaited()
 
     async def test_configured_expense_recorder_can_finish_receipt_after_clarifying(self) -> None:
         with TemporaryDirectory() as directory:

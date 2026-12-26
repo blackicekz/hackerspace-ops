@@ -36,7 +36,7 @@ from hackerspace_backend.domain.budget_refund import (
 CHAT_HISTORY_LIMIT = 30
 
 
-class _RouteReconciliationRequired(ValueError):
+class _ReceiptConflictWithRoutingEvidence(ValueError):
     def __init__(
         self,
         fingerprint: str | None,
@@ -438,7 +438,7 @@ class SqliteBudgetStore:
             owner != submitter or linked_receipt is not None or route_id == onward_route_id
             for route_id, owner, linked_receipt, _ in routes
         ):
-            raise _RouteReconciliationRequired(fingerprint)
+            raise _ReceiptConflictWithRoutingEvidence(fingerprint)
         connection.executemany(
             "INSERT OR IGNORE INTO budget_direct_route_source VALUES (?)",
             ((route[3],) for route in routes),
@@ -465,12 +465,12 @@ class SqliteBudgetStore:
 
     @contextmanager
     def _claim_connection(self, case: BudgetCase) -> Iterator[sqlite3.Connection]:
-        conflict: _RouteReconciliationRequired | None = None
+        conflict: _ReceiptConflictWithRoutingEvidence | None = None
         with self._connection(write=True) as connection:
             connection.execute("SAVEPOINT receipt_claim")
             try:
                 yield connection
-            except _RouteReconciliationRequired as error:
+            except _ReceiptConflictWithRoutingEvidence as error:
                 # Keep the same write lock while rolling back the ledger, not the routing fact.
                 connection.execute("ROLLBACK TO receipt_claim")
                 conflict = error
@@ -533,7 +533,7 @@ class SqliteBudgetStore:
                     and existing.submitted_by != case.submitted_by
                     and not existing.credits(case.submitted_by)
                 ):
-                    raise _RouteReconciliationRequired(
+                    raise _ReceiptConflictWithRoutingEvidence(
                         fingerprint, "existing transaction requires manual reconciliation"
                     )
                 self._check_route(connection, route_id, existing.payment.id, fingerprint)
@@ -541,7 +541,9 @@ class SqliteBudgetStore:
                     existing = replace(existing, payment=existing.payment.decide(decision))
                     self._write_payment(connection, existing.payment)
                 if known_receipt and existing.payment.decision.status is ReceiptStatus.NOT_RECEIVED:
-                    raise ValueError("changing a final receipt decision requires manual review")
+                    raise _ReceiptConflictWithRoutingEvidence(
+                        fingerprint, "changing a final receipt decision requires manual review"
+                    )
                 case = existing
             else:
                 connection.execute(
@@ -569,14 +571,14 @@ class SqliteBudgetStore:
                         ).fetchone()
                         is not None
                     ):
-                        raise _RouteReconciliationRequired(fingerprint)
+                        raise _ReceiptConflictWithRoutingEvidence(fingerprint)
                     linked = connection.execute(
                         "UPDATE budget_intermediary SET case_id = ? "
                         "WHERE id = ? AND case_id IS NULL",
                         (case.payment.id, route_id),
                     )
                     if linked.rowcount != 1:
-                        raise _RouteReconciliationRequired(
+                        raise _ReceiptConflictWithRoutingEvidence(
                             fingerprint, "intermediary route already has a different space receipt"
                         )
             connection.execute(
@@ -604,7 +606,7 @@ class SqliteBudgetStore:
             ).fetchone()
             is None
         ):
-            raise _RouteReconciliationRequired(
+            raise _ReceiptConflictWithRoutingEvidence(
                 fingerprint, "existing receipt needs manual reconciliation with the route"
             )
 

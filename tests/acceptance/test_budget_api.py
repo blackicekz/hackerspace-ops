@@ -759,6 +759,39 @@ class BudgetApiTest(unittest.TestCase):
             )
         self.assertEqual((claim,), self.store.snapshot())
 
+    def test_not_received_stays_final_but_matched_receipt_file_cannot_be_routed(self) -> None:
+        evidence = ReceiptEvidence(
+            50_000,
+            self.payment_date,
+            "space-recipient",
+            "test-bank-ref",
+            "Synthetic Payer",
+        )
+        claim = self.budget.record_assertion(BudgetTurn(1, "claim-before-file", True), evidence)
+        saved = self.budget.record_receipt_decision(
+            BudgetTurn(2, "not-received", payment_id=claim.payment.id),
+            ReceiptStatus.NOT_RECEIVED,
+        )
+        fingerprint = "late-synthetic-direct-file"
+        with self.assertRaisesRegex(ValueError, "changing a final receipt decision"):
+            self.budget.record_known_receipt(
+                BudgetTurn(2, "recognized-copy", True),
+                evidence,
+                fingerprint=fingerprint,
+            )
+        with self.assertRaises(DirectSpaceReceipt):
+            self.budget.record_intermediary(
+                BudgetTurn(1, "opaque-reupload", True),
+                intermediary_id=8,
+                asset="KZT",
+                reported_amount="50000",
+                period=None,
+                receipt_fingerprint=fingerprint,
+            )
+        self.assertEqual((saved,), self.store.snapshot())
+        self.assertEqual(ReceiptStatus.NOT_RECEIVED, saved.payment.decision.status)
+        self.assertEqual(0, saved.payment.cash_amount)
+
     def test_recognized_recipient_also_reconciles_a_stored_direct_fingerprint(self) -> None:
         provisional_source = BudgetTurn(1, "file-not-downloaded", True)
         route = self.budget.record_intermediary(
