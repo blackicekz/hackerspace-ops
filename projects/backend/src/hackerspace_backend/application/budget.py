@@ -144,6 +144,14 @@ class BudgetRepository(Protocol):
         retire_provisional: bool = True,
     ) -> None: ...
 
+    def remember_known_direct_source(
+        self,
+        source_ref: str,
+        resident_id: int,
+        fingerprint: str | None,
+        bound_payment_id: str | None,
+    ) -> None: ...
+
     def get_intermediary(self, transfer_id: str) -> IntermediaryTransfer: ...
 
     def record_claim(
@@ -240,6 +248,10 @@ class Budget:
         if recipient_ref and self.is_configured_recipient(recipient_ref):
             self._repository.remember_direct_route(
                 turn.source_ref, turn.actor_id, fingerprint, retire_provisional=False
+            )
+        elif fingerprint is not None or turn.payment_id is not None:
+            self._repository.remember_known_direct_source(
+                turn.source_ref, turn.actor_id, fingerprint, turn.payment_id
             )
 
     def record_intermediary(

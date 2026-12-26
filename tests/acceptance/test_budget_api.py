@@ -590,6 +590,36 @@ class BudgetApiTest(unittest.TestCase):
                 [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
             )
 
+    def test_observing_known_direct_file_marks_opaque_source_without_creating_a_claim(self) -> None:
+        evidence = ReceiptEvidence(50_000, self.payment_date, "space-recipient")
+        saved = self.budget.record_assertion(
+            BudgetTurn(1, "first", True), evidence, fingerprint="known-file"
+        )
+        for recipient, fingerprint in (
+            (None, "known-file"),
+            ("intermediary", "known-file"),
+            (None, "unknown-file"),
+        ):
+            with self.subTest(recipient=recipient, fingerprint=fingerprint):
+                turn = BudgetTurn(9, f"copy:{recipient}:{fingerprint}", True)
+                self.budget.observe_direct_attachment(turn, recipient, fingerprint)
+
+                def route(source: BudgetTurn) -> str:
+                    return self.budget.record_intermediary(
+                        source,
+                        intermediary_id=8,
+                        asset="KZT",
+                        reported_amount="50000",
+                        period=None,
+                    ).source_ref
+
+                if fingerprint == "known-file":
+                    with self.assertRaises(DirectSpaceReceipt):
+                        route(turn)
+                else:
+                    self.assertEqual(turn.source_ref, route(turn))
+        self.assertEqual((saved,), self.store.snapshot())
+
     def test_bound_direct_payment_blocks_route_but_bound_cash_does_not(self) -> None:
         direct = self.budget.record_assertion(
             BudgetTurn(1, "bank", True),

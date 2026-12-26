@@ -325,6 +325,23 @@ class SqliteBudgetStore:
                 retire_provisional=retire_provisional,
             )
 
+    def remember_known_direct_source(
+        self,
+        source_ref: str,
+        resident_id: int,
+        fingerprint: str | None,
+        bound_payment_id: str | None,
+    ) -> None:
+        with self._connection(write=True) as connection:
+            self._reconcile_direct_route(
+                connection,
+                source_ref,
+                resident_id,
+                fingerprint,
+                bound_payment_id,
+                retire_provisional=False,
+            )
+
     def _reconcile_direct_route(
         self,
         connection: sqlite3.Connection,
@@ -332,6 +349,8 @@ class SqliteBudgetStore:
         resident_id: int,
         fingerprint: str | None,
         bound_payment_id: str | None,
+        *,
+        retire_provisional: bool = True,
     ) -> bool:
         direct_file = connection.execute(
             "SELECT 1 FROM budget_direct_route_fingerprint WHERE fingerprint = ? "
@@ -351,7 +370,11 @@ class SqliteBudgetStore:
         if direct_file is None and direct_source is None:
             return False
         self._retain_direct_routing_evidence(
-            connection, source_ref, resident_id, fingerprint if direct_file is not None else None
+            connection,
+            source_ref,
+            resident_id,
+            fingerprint if direct_file is not None else None,
+            retire_provisional=retire_provisional,
         )
         return True
 

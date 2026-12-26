@@ -384,9 +384,11 @@ class BudgetBridge:
         return "space" if self._budget.is_configured_recipient(recipient) else "different"
 
     def _observe_attachment_routing(self) -> None:
-        if not self._attachment_observed and self._attachment is not None:
+        if not self._attachment_observed:
             self._budget.observe_direct_attachment(
-                self._turn, _attachment_recipient(self._attachment), self._attachment_fingerprint
+                self._turn,
+                _attachment_recipient(self._attachment) if self._attachment is not None else None,
+                self._attachment_fingerprint,
             )
             self._attachment_observed = True
 

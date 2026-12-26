@@ -886,6 +886,69 @@ class BudgetTelegramTest(unittest.IsolatedAsyncioTestCase):
                     [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
                 )
 
+    async def test_reply_only_telegram_turn_remembers_known_opaque_fingerprint_source(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            store = SqliteBudgetStore(path)
+            for actor in (201, 205):
+                store.accept_provider_notice(actor)
+            budget = Budget(
+                store, TestIds(), store, BudgetRoles(202, 203, 204), frozenset({"space"})
+            )
+            reader = AsyncMock(spec=TestReceiptReader)
+            reader.extract.side_effect = [
+                {"amount": "50000", "currency": "KZT", "date": "2026-12-02", "recipient": "space"},
+                {"status": "unavailable"},
+            ]
+            model = ScriptedModel(
+                Call("record_claim", {}, "known-file"),
+                Reply("Квитанция принята."),
+                Reply("Уточните назначение."),
+                Call(
+                    "record_intermediary_transfer",
+                    {
+                        "intermediary_id": 202,
+                        "asset": "KZT",
+                        "reported_amount": "50000",
+                    },
+                    "retry-route",
+                ),
+                Reply("Это прямой перевод."),
+            )
+            runtime = TelegramBudget(
+                budget, store, BudgetLoop(model, BUDGET_TOOLS), reader, -100123, 202
+            )
+            bot = AsyncMock(spec=Bot)
+            bot.get_chat_member.return_value.status = "member"
+            image = BytesIO()
+            Image.new("RGB", (32, 32), "white").save(image, format="JPEG")
+            bot.get_file.return_value.download_as_bytearray.return_value = bytearray(
+                image.getvalue()
+            )
+            bot.send_photo.return_value.message_id = 301
+
+            async def upload(actor: int, message_id: int) -> None:
+                update = private_update(message_id, "", actor=actor)
+                update.message.photo = (MagicMock(file_id=f"receipt-{message_id}"),)
+                await runtime.handle(update, bot)
+
+            await upload(201, 2)
+            (saved,) = store.snapshot()
+            await upload(205, 3)
+            self.assertEqual((), model.received_exchanges[-1])
+            self.assertEqual("unknown", model.contexts[-1]["receipt_destination"])
+            bot.get_file.side_effect = TelegramError("synthetic download failure")
+            await upload(205, 3)
+            rejected = model.received_exchanges[-1][-1].result
+            self.assertEqual(Outcome.CLARIFY, rejected.outcome)
+            self.assertEqual("direct_space_receipt", rejected.data["reason"])
+            self.assertEqual((saved,), store.snapshot())
+            self.assertIsNone(store.payment_for_message("telegram:205:3"))
+            with closing(sqlite3.connect(path)) as connection:
+                self.assertEqual(
+                    [], connection.execute("SELECT id FROM budget_intermediary").fetchall()
+                )
+
     async def test_configured_expense_recorder_can_finish_receipt_after_clarifying(self) -> None:
         with TemporaryDirectory() as directory:
             env = {
