@@ -233,6 +233,13 @@ class JournalReportTest(unittest.IsolatedAsyncioTestCase):
                 retry = await analytics.execute(budget, resident, call)
                 self.assertEqual(Outcome.CLARIFY, retry.outcome)
                 self.assertEqual("use_the_completed_report", retry.data["reason"])
+                malformed = await analytics.execute(
+                    budget,
+                    resident,
+                    Call("report_journal", {**call.arguments, "start": None}, "invalid"),
+                )
+                self.assertEqual(Outcome.CLARIFY, malformed.outcome)
+                self.assertEqual({"reason": "invalid_argument", "field": "start"}, malformed.data)
                 render.assert_called_once()
             self.assertEqual((), store.snapshot())
 
