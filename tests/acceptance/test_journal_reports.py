@@ -20,10 +20,11 @@ from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS, GroupBudg
 from hackerspace_agent.infrastructure.budget_telegram import TelegramBudget
 from hackerspace_backend.adapters.budget_sheets import GoogleSheetsJournalReader
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
-from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn
+from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn, ReceiptEvidence
 from hackerspace_backend.application.budget_journal import JournalSnapshot, JournalView
 from PIL import Image
 from telegram import Bot
+from telegram.error import TelegramError
 
 from .test_budget_api import Identifiers
 from .test_budget_loop import ScriptedModel
@@ -62,6 +63,82 @@ def _budget(path: Path, sheet: str = _SHEET) -> tuple[Budget, SqliteBudgetStore]
 
 
 class JournalReportTest(unittest.IsolatedAsyncioTestCase):
+    async def test_private_chart_and_fallback_do_not_persist_pending_bank_hint(self) -> None:
+        for photo_fails in (False, True):
+            with self.subTest(photo_fails=photo_fails), TemporaryDirectory() as tmp:
+                budget, store = _budget(Path(tmp) / "budget.sqlite")
+                store.accept_provider_notice(201)
+                claim = budget.record_assertion(
+                    BudgetTurn(201, "direct-claim", True),
+                    ReceiptEvidence(50_000, date(2026, 12, 2), "space"),
+                )
+                store.bind_message("telegram:201:301", claim.payment.id)
+                chart = Call(
+                    "report_journal",
+                    {
+                        "start": "2026-11-01",
+                        "end": "2026-12-01",
+                        "axis": "paid_on",
+                        "chart_measure": "income_expense",
+                    },
+                    "chart",
+                )
+                route = Call(
+                    "record_intermediary_transfer",
+                    {
+                        "intermediary_id": 202,
+                        "asset": "KZT",
+                        "reported_amount": "50000",
+                    },
+                    "route",
+                )
+                model = ScriptedModel(
+                    chart,
+                    Reply("График."),
+                    route,
+                    Reply("Маршрут."),
+                    route,
+                    Reply("Прямой перевод."),
+                )
+                service = TelegramBudget(
+                    budget,
+                    store,
+                    BudgetLoop(model, (*BUDGET_TOOLS, REPORT_TOOL)),
+                    TestReceiptReader(),
+                    -100123,
+                    202,
+                    analytics_enabled=True,
+                )
+                bot = AsyncMock(spec=Bot)
+                bot.get_chat_member.return_value.status = "member"
+                request = private_update(3, "Покажи график")
+                request.message.reply_photo = AsyncMock()
+                request.message.reply_photo.return_value.chat_id = 201
+                request.message.reply_photo.return_value.message_id = 103
+                if photo_fails:
+                    request.message.reply_photo.side_effect = TelegramError(
+                        "synthetic delivery failure"
+                    )
+                with patch(
+                    "hackerspace_agent.infrastructure.budget_analytics.render_chart",
+                    return_value=b"synthetic-chart",
+                ):
+                    await service.handle(request, bot)
+                self.assertIn("payment", model.contexts[0])
+                request.message.reply_photo.assert_awaited_once()
+                self.assertEqual(photo_fails, request.message.reply_text.await_count == 1)
+                for source in ("telegram:201:3", "telegram:201:103"):
+                    self.assertIsNone(store.payment_for_message(source))
+                await service.handle(private_update(4, "Другой перевод", reply_to=103), bot)
+                self.assertEqual(Outcome.OK, model.received_exchanges[-1][-1].result.outcome)
+                await service.handle(
+                    private_update(5, "Перевод через посредника", reply_to=301), bot
+                )
+                self.assertEqual(
+                    "direct_space_receipt", model.received_exchanges[-1][-1].result.data["reason"]
+                )
+                self.assertEqual((claim,), store.snapshot())
+
     async def test_ranks_credited_residents_after_reversals(self) -> None:
         with TemporaryDirectory() as tmp:
             entries = [
