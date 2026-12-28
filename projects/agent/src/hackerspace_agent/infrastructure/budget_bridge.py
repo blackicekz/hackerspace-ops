@@ -6,6 +6,7 @@ from hackerspace_backend.application.budget import (
     Budget,
     BudgetCase,
     BudgetTurn,
+    DirectSpaceReceipt,
     ExpenseSourceConflict,
     InabilityReason,
     ReceiptEvidence,
@@ -364,6 +365,7 @@ class BudgetBridge:
         self._turn = turn
         self._attachment = attachment
         self._attachment_fingerprint = attachment_fingerprint
+        self._attachment_observed = False
         self._refund_id: str | None = None
         self.newly_factual_payment_id: str | None = None
         self._member_count = member_count
@@ -375,13 +377,27 @@ class BudgetBridge:
     def payment_id(self) -> str | None:
         return self._turn.payment_id
 
+    @property
+    def bound_payment_id(self) -> str | None:
+        return self._turn.bound_payment_id
+
     def _receipt_destination(self) -> str:
         recipient = _attachment_recipient(self._attachment) if self._attachment else None
         if recipient is None:
             return "unknown"
         return "space" if self._budget.is_configured_recipient(recipient) else "different"
 
+    def _observe_attachment_routing(self) -> None:
+        if not self._attachment_observed:
+            self._budget.observe_direct_attachment(
+                self._turn,
+                _attachment_recipient(self._attachment) if self._attachment is not None else None,
+                self._attachment_fingerprint,
+            )
+            self._attachment_observed = True
+
     async def read_context(self) -> dict[str, Json]:
+        self._observe_attachment_routing()
         context: dict[str, Json] = {"roles": list(self._budget.capabilities(self._turn))}
         if self._referenced_residents:
             context["referenced_residents"] = list(self._referenced_residents)
@@ -452,10 +468,11 @@ class BudgetBridge:
         )
 
     async def execute(self, call: Call) -> ToolResult:
-        if call.name == "report_journal" and self._analytics is not None:
-            return await self._analytics.execute(self._budget, self._turn, call)
         data = call.arguments
         try:
+            self._observe_attachment_routing()
+            if call.name == "report_journal" and self._analytics is not None:
+                return await self._analytics.execute(self._budget, self._turn, call)
             match call.name:
                 case "read_resident_count":
                     return await resident_count(self._budget, self._turn, self._member_count)
@@ -472,7 +489,6 @@ class BudgetBridge:
                         route_id=_text(data, "route_id"),
                         fingerprint=self._attachment_fingerprint,
                     )
-                    self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "record_cash_claim":
                     if self._attachment is not None:
                         raise ValueError("record cash handover from a text statement")
@@ -482,14 +498,7 @@ class BudgetBridge:
                         amount=_amount(data),
                         paid_on=date.fromisoformat(paid_on) if paid_on else None,
                     )
-                    self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "record_intermediary_transfer":
-                    if self._receipt_destination() == "space":
-                        trace("receipt.intermediary_rejected", reason="configured_recipient")
-                        return ToolResult(
-                            Outcome.CLARIFY,
-                            {"reason": "direct_space_receipt", "next_tool": "record_claim"},
-                        )
                     period = _text(data, "period")
                     transfer = self._budget.record_intermediary(
                         self._turn,
@@ -502,6 +511,10 @@ class BudgetBridge:
                         asset=_required_text(data, "asset"),
                         reported_amount=_required_text(data, "reported_amount"),
                         period=date.fromisoformat(period) if period else None,
+                        receipt_recipient_ref=(
+                            _attachment_recipient(self._attachment) if self._attachment else None
+                        ),
+                        receipt_fingerprint=self._attachment_fingerprint,
                     )
                     return ToolResult(
                         Outcome.OK,
@@ -524,11 +537,9 @@ class BudgetBridge:
                         _receipt_evidence(data, self._attachment, "received_on"),
                         fingerprint=self._attachment_fingerprint,
                     )
-                    self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "select_payment":
                     payment_id = _required_text(data, "payment_id")
                     case = self._budget.select_accountant_case(self._turn, payment_id)
-                    self._turn = replace(self._turn, payment_id=case.payment.id)
                 case "confirm_receipt":
                     case = self._budget.record_receipt_decision(
                         self._turn,
@@ -640,6 +651,11 @@ class BudgetBridge:
                     return ToolResult(Outcome.UNSUPPORTED, {})
         except PermissionError:
             return ToolResult(Outcome.FORBIDDEN, {})
+        except DirectSpaceReceipt:
+            trace("receipt.intermediary_rejected", reason="configured_recipient")
+            return ToolResult(
+                Outcome.CLARIFY, {"reason": "direct_space_receipt", "next_tool": "record_claim"}
+            )
         except RecipientMismatch:
             question = (
                 "Получатель в чеке отличается от реквизитов спейса. "
@@ -681,6 +697,7 @@ class BudgetBridge:
                     else None
                 ),
             )
+        self._turn = replace(self._turn, payment_id=case.payment.id, payment_is_hint=False)
         return ToolResult(Outcome.OK, _view(case))
 
     def _contribution_source(self, data: dict[str, Json]) -> ContributionSource:
