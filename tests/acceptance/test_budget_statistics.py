@@ -19,9 +19,9 @@ from hackerspace_agent.budget_loop import (
     Request,
 )
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS, BudgetBridge
-from hackerspace_agent.infrastructure.budget_group import GroupBudgetBridge
+from hackerspace_agent.infrastructure.budget_group import GROUP_TOOLS, GroupBudgetBridge
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
-from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn
+from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn, InabilityReason
 from hackerspace_backend.application.budget_journal import (
     JournalSnapshot,
     JournalTransaction,
@@ -134,6 +134,80 @@ class BudgetStatisticsTranscriptTest(unittest.IsolatedAsyncioTestCase):
                 Reply("@resident_one и @resident_two."),
             ),
         )
+
+    async def test_group_balance_rejects_undeclared_arguments_before_reading_journal(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            reads: list[str] = []
+
+            def read() -> JournalSnapshot:
+                reads.append("read")
+                return JournalSnapshot(17_200, ())
+
+            budget = Budget(
+                store,
+                Identifiers(),
+                store,
+                _ROLES,
+                frozenset({"space"}),
+                journal=JournalView(read, store.journal_revision),
+            )
+            bridge = GroupBudgetBridge(
+                budget, BudgetTurn(201, "balance", True), "https://t.me/test"
+            )
+            invalid = BudgetLoop(
+                ScriptedModel(
+                    Call("read_balance", {"ignored": True}, "invalid"), Reply("Уточните.")
+                ),
+                GROUP_TOOLS,
+            )
+            result = await invalid.run(Request("Какой баланс?"), bridge)
+            self.assertEqual(Outcome.CLARIFY, result.exchanges[0].result.outcome)
+            self.assertEqual(
+                {"reason": "undeclared_argument", "field": "ignored"},
+                result.exchanges[0].result.data,
+            )
+            self.assertEqual([], reads)
+            self.assertEqual((), store.notifications())
+            valid = BudgetLoop(
+                ScriptedModel(Call("read_balance", {}, "valid"), Reply("Баланс прочитан.")),
+                GROUP_TOOLS,
+            )
+            result = await valid.run(Request("Какой баланс?"), bridge)
+            self.assertEqual(Outcome.OK, result.exchanges[0].result.outcome)
+            self.assertEqual(17_200, result.exchanges[0].result.data["balance_kzt"])
+            self.assertEqual(["read"], reads)
+
+    async def test_group_balance_distinguishes_denial_from_a_read_failure(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SqliteBudgetStore(Path(directory) / "budget.sqlite")
+            tape: list[str] = []
+
+            def read() -> JournalSnapshot:
+                tape.append("read")
+                raise OSError("journal unavailable")
+
+            budget = Budget(
+                store,
+                Identifiers(),
+                store,
+                _ROLES,
+                frozenset({"space"}),
+                journal=JournalView(read, store.journal_revision),
+            )
+            call = Call("read_balance", {}, "balance")
+            guest = GroupBudgetBridge(budget, BudgetTurn(201, "guest"), "https://t.me/test")
+            self.assertEqual(Outcome.FORBIDDEN, (await guest.execute(call)).outcome)
+            self.assertEqual(Outcome.FORBIDDEN, (await guest.execute(call)).outcome)
+            self.assertEqual([], tape)
+            (notice,) = store.notifications()
+            self.assertEqual(
+                ("guest", _ROLES.administrator_id, InabilityReason.FORBIDDEN),
+                (notice.source_ref, notice.destination, notice.reason),
+            )
+            member = GroupBudgetBridge(budget, BudgetTurn(201, "member", True), "https://t.me/test")
+            self.assertEqual(Outcome.FAILED, (await member.execute(call)).outcome)
+            self.assertEqual(["read"], tape)
 
     async def test_residents_can_read_names_and_monthly_transactions_from_group(self) -> None:
         fixture = _fixture("monthly-contribution-summary")

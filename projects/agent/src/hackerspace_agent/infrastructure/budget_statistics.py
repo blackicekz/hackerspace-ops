@@ -19,7 +19,9 @@ RESIDENT_COUNT_TOOL = Tool(
 MONTHLY_CONTRIBUTIONS_TOOL = Tool(
     "read_monthly_contributions",
     "Count distinct journal names with a positive net confirmed contribution for a target month. "
-    "Set include_names=true when the user asks who paid.",
+    "Anonymous matching rows prevent a reliable count even when names are not requested. "
+    "Set include_names=true when the user asks who paid. "
+    "names_available means the list was included.",
     {
         "type": "object",
         "properties": {
@@ -32,9 +34,10 @@ MONTHLY_CONTRIBUTIONS_TOOL = Tool(
 )
 JOURNAL_TOOL = Tool(
     "read_journal",
-    "Read the shared budget journal, balance and transactions. Default: latest twenty. "
-    "For a calendar month pass month=YYYY-MM (filtering by actual transaction date). "
-    "Optionally limit rows to count (1–200), or choose last_30_days on its own.",
+    "Read the overall journal balance and transaction rows. Default: latest twenty. "
+    "With month=YYYY-MM (actual date), matching_count counts all matches; count limits the "
+    "returned rows (default 200). Without month, matching_count is null. "
+    "Use last_30_days=true alone for all rows in the 30 calendar days up to and including today.",
     {
         "type": "object",
         "properties": {

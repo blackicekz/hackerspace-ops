@@ -9,7 +9,15 @@ from unittest.mock import AsyncMock, patch
 
 from hackerspace_agent.adapters.budget_codex import CodexBudget
 from hackerspace_agent.adapters.codex_oauth import CodexOAuth
-from hackerspace_agent.budget_loop import BudgetLoop, Call, Json, Outcome, Reply, Request
+from hackerspace_agent.budget_loop import (
+    BudgetLoop,
+    Call,
+    Json,
+    Outcome,
+    Reply,
+    Request,
+    ToolResult,
+)
 from hackerspace_agent.infrastructure.budget_analytics import (
     MAX_CHART_GROUPS,
     REPORT_TOOL,
@@ -205,6 +213,143 @@ class JournalReportTest(unittest.IsolatedAsyncioTestCase):
                             if isinstance(row, dict)
                         },
                     )
+
+    async def test_group_report_rejects_empty_purpose_before_reading_journal(self) -> None:
+        with TemporaryDirectory() as tmp:
+            budget, store = _budget(Path(tmp) / "budget.sqlite")
+            resident = BudgetTurn(201, "group-report", True)
+            base: dict[str, Json] = {"start": "2026-11-01", "end": "2026-12-01", "axis": "paid_on"}
+
+            async def run(filters: dict[str, Json]) -> ToolResult:
+                model = ScriptedModel(
+                    Call("report_journal", {**base, **filters}, "report"), Reply("Отчёт.")
+                )
+                bridge = GroupBudgetBridge(
+                    budget,
+                    resident,
+                    "https://t.me/test",
+                    analytics=BudgetAnalytics().new_turn(),
+                )
+                turn = await BudgetLoop(model, (*GROUP_TOOLS, REPORT_TOOL)).run(
+                    Request("Отчёт"), bridge
+                )
+                return turn.exchanges[0].result
+
+            with patch.object(budget, "journal_report", wraps=budget.journal_report) as read:
+                invalid_filters: tuple[dict[str, Json], ...] = (
+                    {"purpose": ""},
+                    {
+                        "purpose": "",
+                        "purposes": ["Донат"],
+                        "group": "resident",
+                        "residents": ["@test"],
+                    },
+                )
+                for filters in invalid_filters:
+                    result = await run(filters)
+                    self.assertEqual(Outcome.CLARIFY, result.outcome)
+                    self.assertEqual(
+                        {"reason": "invalid_argument", "field": "purpose"}, result.data
+                    )
+                read.assert_not_called()
+                result = await run({})
+                self.assertEqual(Outcome.OK, result.outcome)
+                total = result.data["totals"]
+                assert isinstance(total, dict)
+                self.assertEqual(4, total["count"])
+                read.assert_called_once()
+                filtered = await run({"purpose": "Донат"})
+                self.assertEqual(Outcome.OK, filtered.outcome)
+                subtotal = filtered.data["totals"]
+                assert isinstance(subtotal, dict)
+                self.assertEqual(1, subtotal["count"])
+            self.assertEqual((), store.snapshot())
+
+    async def test_monthly_count_excludes_exact_zero_after_fractional_reversal(self) -> None:
+        sheet = """{"values":[
+          ["28.11.2026","@net_zero","Приход",1000.10,1000.10,"21Ноябрь","Взнос","Факт",""],
+          ["28.11.2026","@net_zero","Приход",1000.20,1000.20,"21Ноябрь","Взнос","Факт",""],
+          ["30.11.2026","@net_zero","Приход",-2000.30,-2000.30,"21Ноябрь","Взнос","Факт",""],
+          ["30.11.2026","@positive","Приход",0.01,0.01,"21Ноябрь","Взнос","Факт",""],
+          ["","Текущий баланс","",0.01]
+        ]}"""
+        with TemporaryDirectory() as tmp:
+            budget, store = _budget(Path(tmp) / "budget.sqlite", sheet)
+            member = BudgetTurn(201, "monthly-net", True)
+            for include_names in (False, True):
+                with self.subTest(include_names=include_names):
+                    call = Call(
+                        "read_monthly_contributions",
+                        {
+                            "month": "2026-11",
+                            "include_names": include_names,
+                        },
+                        "count",
+                    )
+                    model = ScriptedModel(call, Reply("Итог."))
+                    bridge = GroupBudgetBridge(budget, member, "https://t.me/test")
+                    turn = await BudgetLoop(model, GROUP_TOOLS).run(
+                        Request("Сколько взносов?"), bridge
+                    )
+                    result = turn.exchanges[0].result
+                    self.assertEqual(Outcome.OK, result.outcome)
+                    self.assertEqual(1, result.data["count"])
+                    self.assertEqual(["@positive"] if include_names else None, result.data["names"])
+                    self.assertIs(include_names, result.data["names_available"])
+            self.assertEqual((), store.snapshot())
+
+    async def test_failed_chart_still_completes_report_with_totals_only(self) -> None:
+        with TemporaryDirectory() as tmp:
+            budget, store = _budget(Path(tmp) / "budget.sqlite")
+            analytics = BudgetAnalytics().new_turn()
+            resident = BudgetTurn(201, "resident", True)
+            call = Call(
+                "report_journal",
+                {
+                    "start": "2026-11-01",
+                    "end": "2026-12-01",
+                    "axis": "paid_on",
+                    "chart_measure": "income_expense",
+                },
+                "chart",
+            )
+            with patch(
+                "hackerspace_agent.infrastructure.budget_analytics.render_chart",
+                side_effect=OSError("synthetic rendering failure"),
+            ) as render:
+                result = await analytics.execute(budget, resident, call)
+                self.assertEqual(Outcome.OK, result.outcome)
+                self.assertEqual("unavailable", result.data["chart"])
+                self.assertIn("totals", result.data)
+                self.assertIsNone(analytics.photo)
+                retry = await analytics.execute(budget, resident, call)
+                self.assertEqual(Outcome.CLARIFY, retry.outcome)
+                self.assertEqual("use_the_completed_report", retry.data["reason"])
+                empty_date = await analytics.execute(
+                    budget,
+                    resident,
+                    Call("report_journal", {**call.arguments, "end": ""}, "empty-date"),
+                )
+                self.assertEqual(Outcome.CLARIFY, empty_date.outcome)
+                self.assertEqual({"reason": "invalid_argument", "field": "end"}, empty_date.data)
+                malformed = await analytics.execute(
+                    budget,
+                    resident,
+                    Call("report_journal", {**call.arguments, "start": None}, "invalid"),
+                )
+                self.assertEqual(Outcome.CLARIFY, malformed.outcome)
+                self.assertEqual({"reason": "invalid_argument", "field": "start"}, malformed.data)
+                reversed_range = await analytics.execute(
+                    budget,
+                    resident,
+                    Call(
+                        "report_journal", {**call.arguments, "end": "2026-10-01"}, "reversed-range"
+                    ),
+                )
+                self.assertEqual(Outcome.CLARIFY, reversed_range.outcome)
+                self.assertIn("start must precede", str(reversed_range.data["reason"]))
+                render.assert_called_once()
+            self.assertEqual((), store.snapshot())
 
     async def test_month_axes_exact_money_and_access(self) -> None:
         with TemporaryDirectory() as tmp:

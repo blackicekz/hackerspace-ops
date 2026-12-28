@@ -1,11 +1,15 @@
+import sys
 import unittest
+from contextlib import redirect_stdout
 from datetime import date
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
 
 from hackerspace_agent.budget_loop import BudgetLoop, Call, Json, Outcome, Reply
 from hackerspace_agent.infrastructure.budget_bridge import BUDGET_TOOLS
-from hackerspace_agent.infrastructure.budget_cli import _actor, run_turn
+from hackerspace_agent.infrastructure.budget_cli import _actor, main, run_turn
 from hackerspace_agent.infrastructure.budget_runtime import UuidIdentifierGenerator
 from hackerspace_backend.adapters.budget_sqlite import SqliteBudgetStore
 from hackerspace_backend.application.budget import Budget, BudgetRoles, BudgetTurn
@@ -28,6 +32,42 @@ class FixtureReceipt:
 
 
 class BudgetCliTest(unittest.IsolatedAsyncioTestCase):
+    def test_cli_does_not_offer_telegram_only_reads_to_the_model(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.sqlite"
+            store = SqliteBudgetStore(path)
+            service = Budget(
+                store, UuidIdentifierGenerator(), store, BudgetRoles(202, 203, 204), frozenset()
+            )
+            provider = AsyncMock()
+            provider.next_action.return_value = Reply("Ответ из локального CLI.")
+            with (
+                patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "hackerspace-budget",
+                        "--db",
+                        str(path),
+                        "--role",
+                        "resident",
+                        "Что доступно?",
+                    ],
+                ),
+                patch("hackerspace_agent.infrastructure.budget_cli.load_budget_config"),
+                patch(
+                    "hackerspace_agent.infrastructure.budget_cli.build_budget_components",
+                    return_value=(service, store, provider),
+                ),
+                redirect_stdout(StringIO()),
+            ):
+                main()
+            provider.next_action.assert_awaited_once()
+            names = {tool.name for tool in provider.next_action.await_args.args[2]}
+            self.assertIn("read_journal", names)
+            self.assertNotIn("read_resident_count", names)
+            self.assertNotIn("report_journal", names)
+
     async def test_switch_roles_with_persisted_case_between_turns(self) -> None:
         roles = BudgetRoles(502, 503, 504)
         resident, is_resident = _actor("resident", 601, roles)

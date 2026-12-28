@@ -20,6 +20,8 @@ from hackerspace_agent.infrastructure.budget_telegram import ReceiptReader
 from hackerspace_agent.infrastructure.config import ConfigurationError, load_budget_config
 
 _ROLE_IDS = {"resident": 201, "guest": 205, "accountant": 202, "admin": 203, "events": 204}
+# The offline CLI cannot read Telegram chat membership.
+CLI_TOOLS = tuple(tool for tool in BUDGET_TOOLS if tool.name != "read_resident_count")
 
 
 def _actor(role: str | None, actor_id: int | None, roles: BudgetRoles) -> tuple[int, bool]:
@@ -155,7 +157,7 @@ def main() -> None:
         output = asyncio.run(
             run_turn(
                 service,
-                BudgetLoop(provider, BUDGET_TOOLS),
+                BudgetLoop(provider, CLI_TOOLS),
                 provider,
                 turn,
                 args.message,
