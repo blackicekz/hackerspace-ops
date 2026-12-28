@@ -146,8 +146,9 @@ names are grouped by normalized spelling, without assuming identity across alias
 
 ### Journal reports
 
-With `HACKERSPACE_BUDGET_ANALYTICS_ENABLED=1`, `report_journal` is available to
-the same audiences as the journal. Pass `start` and exclusive `end` as ISO
+With `HACKERSPACE_BUDGET_ANALYTICS_ENABLED=1`, `report_journal` is available in
+private and resident-group Telegram turns to actors with journal access. The offline
+CLI exposes `read_journal` but not `report_journal`. Pass nonempty `start` and exclusive `end` as ISO
 dates, and choose `paid_on` or `target_month`. Target-month boundaries must
 be the first day of a month. The default status is `Факт`. Reports accept a category
 filter and a grouping of `total`, `month`, `purpose`, `expense_article` or `resident`.
@@ -184,6 +185,8 @@ For a contribution leaderboard, pass `group=resident` without `residents`.
 The default is three leaders. Set `top=5` for five. Only rows with Telegram
 handles are eligible. The ranking includes positive net credited contributions
 after reversals, in descending order. Equal amounts are ordered by Telegram handle.
+Only `groups` is truncated to the selected leaders; `totals` covers the eligible journal
+rows in range, so it need not equal the sum of the displayed groups.
 
 
 ### Credit for residents without a private bot session

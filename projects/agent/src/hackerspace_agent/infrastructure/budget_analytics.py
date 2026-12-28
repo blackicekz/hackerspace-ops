@@ -38,8 +38,8 @@ REPORT_TOOL = Tool(
     {
         "type": "object",
         "properties": {
-            "start": {"type": "string"},
-            "end": {"type": "string"},
+            "start": {"type": "string", "minLength": 1},
+            "end": {"type": "string", "minLength": 1},
             "axis": {"enum": [item.value for item in DateAxis], "type": "string"},
             "status": {"enum": ["Факт", "План"], "type": "string"},
             "purpose": {"type": "string", "minLength": 1},
@@ -102,8 +102,6 @@ class AnalyticsTurn:
         if invalid := validate_arguments(call, (REPORT_TOOL,)):
             return invalid
         args = call.arguments
-        if self._completed:
-            return ToolResult(Outcome.CLARIFY, {"reason": "use_the_completed_report"})
         try:
             residents = args.get("residents", [])
             if not isinstance(residents, list) or not all(
@@ -131,6 +129,8 @@ class AnalyticsTurn:
             )
             chart = _string(args, "chart_measure")
             measure = ChartMeasure(chart) if chart else None
+            if self._completed:
+                return ToolResult(Outcome.CLARIFY, {"reason": "use_the_completed_report"})
             budget.require_statistics_access(turn)
         except ValueError as error:
             trace("journal.report_invalid_arguments", level=logging.WARNING, error=error)
