@@ -133,7 +133,8 @@ def format_kzt(value: int) -> str:
     return f"{sign}{digits}{decimals}"
 
 
-def _minor_units(value: object) -> int:
+def journal_amount_minor(value: object) -> int:
+    """Convert exact journal money to integer tiyn without rounding."""
     if not isinstance(value, str | int | float | Decimal) or isinstance(value, bool):
         raise ValueError("invalid monetary value in journal")
     try:
@@ -186,10 +187,12 @@ def build_report(
             continue
         if not query.start <= period < query.end:
             continue
-        actual_amount = _minor_units(row.exact_amount if row.exact_amount is not None else amount)
+        actual_amount = journal_amount_minor(
+            row.exact_amount if row.exact_amount is not None else amount
+        )
         recorded_signed = row.exact_signed if row.exact_signed is not None else signed
         expected_signed = actual_amount if direction == "Приход" else -actual_amount
-        if recorded_signed != "" and _minor_units(recorded_signed) != expected_signed:
+        if recorded_signed != "" and journal_amount_minor(recorded_signed) != expected_signed:
             raise ValueError("journal amount and signed amount disagree")
         movement = (
             ReportAmounts(actual_amount, 0, 1)

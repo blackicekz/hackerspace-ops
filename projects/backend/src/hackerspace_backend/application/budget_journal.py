@@ -10,6 +10,7 @@ from hackerspace_backend.application.journal_report import (
     JournalReport,
     ReportQuery,
     build_report,
+    journal_amount_minor,
 )
 
 type Cell = str | int | float
@@ -76,7 +77,7 @@ class JournalView:
         label = self._period_labels().get(month)
         if label is None:
             raise ValueError("the requested period has no configured journal label")
-        totals: dict[str, int | float] = {}
+        totals: dict[str, int] = {}
         names: dict[str, str] = {}
         for row in self._snapshot().transactions:
             _, name, direction, amount, _, period, purpose, status, *_ = row.cells
@@ -89,7 +90,10 @@ class JournalView:
             if not key or key in {"noname", "аноним", "анонимно"}:
                 raise ValueError("a contribution in the selected period has no identifiable name")
             names.setdefault(key, name)
-            totals[key] = totals.get(key, 0) + amount
+            minor = journal_amount_minor(
+                row.exact_amount if row.exact_amount is not None else amount
+            )
+            totals[key] = totals.get(key, 0) + minor
         return tuple(names[key] for key in sorted(totals) if totals[key] > 0)
 
     def recent(

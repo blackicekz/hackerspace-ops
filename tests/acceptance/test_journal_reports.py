@@ -265,6 +265,39 @@ class JournalReportTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(1, subtotal["count"])
             self.assertEqual((), store.snapshot())
 
+    async def test_monthly_count_excludes_exact_zero_after_fractional_reversal(self) -> None:
+        sheet = """{"values":[
+          ["28.11.2026","@net_zero","Приход",1000.10,1000.10,"21Ноябрь","Взнос","Факт",""],
+          ["28.11.2026","@net_zero","Приход",1000.20,1000.20,"21Ноябрь","Взнос","Факт",""],
+          ["30.11.2026","@net_zero","Приход",-2000.30,-2000.30,"21Ноябрь","Взнос","Факт",""],
+          ["30.11.2026","@positive","Приход",0.01,0.01,"21Ноябрь","Взнос","Факт",""],
+          ["","Текущий баланс","",0.01]
+        ]}"""
+        with TemporaryDirectory() as tmp:
+            budget, store = _budget(Path(tmp) / "budget.sqlite", sheet)
+            member = BudgetTurn(201, "monthly-net", True)
+            for include_names in (False, True):
+                with self.subTest(include_names=include_names):
+                    call = Call(
+                        "read_monthly_contributions",
+                        {
+                            "month": "2026-11",
+                            "include_names": include_names,
+                        },
+                        "count",
+                    )
+                    model = ScriptedModel(call, Reply("Итог."))
+                    bridge = GroupBudgetBridge(budget, member, "https://t.me/test")
+                    turn = await BudgetLoop(model, GROUP_TOOLS).run(
+                        Request("Сколько взносов?"), bridge
+                    )
+                    result = turn.exchanges[0].result
+                    self.assertEqual(Outcome.OK, result.outcome)
+                    self.assertEqual(1, result.data["count"])
+                    self.assertEqual(["@positive"] if include_names else None, result.data["names"])
+                    self.assertIs(include_names, result.data["names_available"])
+            self.assertEqual((), store.snapshot())
+
     async def test_failed_chart_still_completes_report_with_totals_only(self) -> None:
         with TemporaryDirectory() as tmp:
             budget, store = _budget(Path(tmp) / "budget.sqlite")
